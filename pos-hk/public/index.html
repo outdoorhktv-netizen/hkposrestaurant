@@ -97,7 +97,7 @@ ${sh.mv.map(m=>`<div class="sum"><span>${tm(m.t)} ${m.r}</span><span>${m.a>0?'+'
 <div class="sum" style="margin-top:10px"><span>點算總數</span><b id="cnt">${$(t)}</b></div>
 <div class="sum big"><span>差額</span><span id="dif" style="color:${d?'var(--ac)':'inherit'}">${difT(d)}</span></div>
 <input id="cn" placeholder="備註(選填)" style="margin:8px 0">${btn('cclose','',S.sd==='cc'?'確定收鋪?':'收鋪',S.sd==='cc')}</div>`}
-h+=`<div class="card" style="margin-top:10px"><b>過往對數紀錄</b>${C.hist.slice(0,10).map(s=>`<div class="line"><div class="sum"><span>${new Date(s.open).toLocaleDateString('zh-HK')} ${tm(s.open)}–${tm(s.close)}</span><span style="color:${s.diff?'var(--ac)':'inherit'}">${difT(s.diff)}</span></div><div class="mu" style="font-size:12px">營業額 ${$(s.tot)} · ${s.n}單 · 應有 ${$(s.exp)} · 點算 ${$(s.cnt)}${s.note?' · '+s.note:''}</div></div>`).join('')||'<p class="mu">暫無紀錄</p>'}</div>`;return h}
+h+=`<div class="card" style="margin-top:10px"><b>過往對數紀錄</b>${C.hist.slice(0,10).map(s=>`<div class="line"><div class="sum"><span>${new Date(s.open).toLocaleDateString('zh-HK')} ${tm(s.open)}–${tm(s.close)}</span><span style="color:${s.diff?'var(--ac)':'inherit'}">${difT(s.diff)}</span></div><div class="mu" style="font-size:12px">營業額 ${$(s.tot)} · ${s.n}張已付款${s.pending?' · 未收款 '+s.pending+'張/'+$(s.pendingTot||0):''} · 應有 ${$(s.exp)} · 點算 ${$(s.cnt)}${s.note?' · '+s.note:''}</div></div>`).join('')||'<p class="mu">暫無紀錄</p>'}</div>`;return h}
 const dk=t=>{const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 S.xf=dk(Date.now()).slice(0,8)+'01';S.xt=dk(Date.now());S.xm='';
 const rnd=x=>Math.round(x*10)/10,inR=t=>{const k=dk(t);return k>=S.xf&&k<=S.xt};
@@ -105,11 +105,11 @@ const csv=rows=>'\uFEFF'+rows.map(r=>r.map(v=>{if(typeof v==='number')return v;v
 const itT=o=>o.items.map(i=>i.n+'×'+i.q+((i.ch||[]).length||i.notes.length?'('+(i.ch||[]).map(c=>c.n).concat(i.notes).join('/')+')':'')).join('; ');
 const XP={
 orders:()=>[['單號','日期','時間','枱號','小計','服務費','總額','付款方式','狀態','作廢/退款原因','餐點'],...S.orders.filter(o=>inR(o.t)).sort((a,b)=>a.t-b.t).map(o=>[dk(o.t)+'-'+o.no,dk(o.t),new Date(o.t).toTimeString().slice(0,8),o.table,rnd(o.sub),rnd(o.sv),rnd(o.total),o.pay,o.void?'作廢/退款':'正常',o.vr||'',itT(o)])],
-sum:()=>{const m={};S.orders.filter(o=>inR(o.t)).forEach(o=>{const k=dk(o.t),r=m[k]=m[k]||{n:0,s:0,v:0,t:0,vn:0,va:0,pm:{}};if(o.void){r.vn++;r.va+=o.total}else{r.n++;r.s+=o.sub;r.v+=o.sv;r.t+=o.total;r.pm[o.pay]=(r.pm[o.pay]||0)+o.total}});
+sum:()=>{const m={};S.orders.filter(o=>inR(o.t)&&o.pay!=='待付款').forEach(o=>{const k=dk(o.t),r=m[k]=m[k]||{n:0,s:0,v:0,t:0,vn:0,va:0,pm:{}};if(o.void){r.vn++;r.va+=o.total}else{r.n++;r.s+=o.sub;r.v+=o.sv;r.t+=o.total;r.pm[o.pay]=(r.pm[o.pay]||0)+o.total}});
 const rows=Object.keys(m).sort().map(k=>{const r=m[k];return[k,r.n,rnd(r.s),rnd(r.v),rnd(r.t),r.vn,rnd(r.va),...PAY.map(p=>rnd(r.pm[p]||0))]});
 const hd=['日期','單數','小計','服務費','營業額','作廢單數','作廢金額',...PAY];
 if(!rows.length)return[hd];return[hd,...rows,['合計',...hd.slice(1).map((_,i)=>rnd(rows.reduce((s,r)=>s+r[i+1],0)))]]},
-shift:()=>[['日期','開鋪時間','收鋪時間','開鋪零錢','現金銷售','現金出入','應有現金','點算現金','差額','單數','營業額','備註'],...C.hist.filter(h=>inR(h.open)).slice().reverse().map(h=>[dk(h.open),tm(h.open),tm(h.close),h.float,rnd(h.cs),rnd(h.mv.reduce((s,m)=>s+m.a,0)),h.exp,h.cnt,h.diff,h.n,rnd(h.tot),h.note||''])]};
+shift:()=>[['日期','開鋪時間','收鋪時間','開鋪零錢','現金銷售','現金出入','應有現金','點算現金','差額','已付款單數','已付款營業額','未收款單數','未收款金額','備註'],...C.hist.filter(h=>inR(h.open)).slice().reverse().map(h=>[dk(h.open),tm(h.open),tm(h.close),h.float,rnd(h.cs),rnd(h.mv.reduce((s,m)=>s+m.a,0)),h.exp,h.cnt,h.diff,h.n,rnd(h.tot),h.pending||0,rnd(h.pendingTot||0),h.note||''])]};
 const dlFile=(name,data,mime)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:mime}));a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)};
 const doX=async k=>{S.xm='';try{await loadRange(S.xf,S.xt);const rows=XP[k]();if(rows.length<2){S.xm='所選日期範圍內冇資料';render();return}dlFile(({orders:'訂單明細',sum:'營業額彙總',shift:'收鋪紀錄',items:'餐點銷量',opts:'選項銷量'})[k]+'_'+S.xf+'_'+S.xt+'.csv',csv(rows),'text/csv;charset=utf-8');S.xm='✓ 已匯出 '+(rows.length-1)+' 行'}catch(e){S.xm='匯出失敗:'+e.message}render()};
 document.addEventListener('input',e=>{if(e.target.id==='xf')S.xf=e.target.value;if(e.target.id==='xt')S.xt=e.target.value});
@@ -255,7 +255,7 @@ sk:v=>{S.sk=v},
 xp:v=>{doX(v)},
 copen:()=>{const f=parseFloat(document.getElementById('cf').value);if(!(f>=0))return;C.cur={open:Date.now(),float:f,mv:[]};S.cnt={};saveC()},
 mvin:()=>mvAdd(1),mvout:()=>mvAdd(-1),
-cclose:()=>{if(S.sd!=='cc'){S.sd='cc';return}const sh=C.cur,to=Date.now(),c=calcSh(sh,to),v=c.os.filter(o=>!o.void),pm={},cnt=cntT();v.forEach(o=>pm[o.pay]=(pm[o.pay]||0)+o.total);C.hist.unshift({open:sh.open,close:to,float:sh.float,mv:sh.mv,cs:c.cs,exp:c.exp,cnt,diff:Math.round((cnt-c.exp)*10)/10,n:v.length,tot:v.reduce((s,o)=>s+o.total,0),pm,note:cl(document.getElementById('cn').value)});C.cur=null;S.cnt={};S.sd=null;saveC()},
+cclose:()=>{if(S.sd!=='cc'){S.sd='cc';return}const sh=C.cur,to=Date.now(),c=calcSh(sh,to),all=c.os.filter(o=>!o.void),v=all.filter(o=>o.pay!=='待付款'),pending=all.filter(o=>o.pay==='待付款'),pm={},cnt=cntT();v.forEach(o=>pm[o.pay]=(pm[o.pay]||0)+o.total);C.hist.unshift({open:sh.open,close:to,float:sh.float,mv:sh.mv,cs:c.cs,exp:c.exp,cnt,diff:Math.round((cnt-c.exp)*10)/10,n:v.length,tot:v.reduce((s,o)=>s+o.total,0),pending:pending.length,pendingTot:pending.reduce((s,o)=>s+o.total,0),pm,note:cl(document.getElementById('cn').value)});C.cur=null;S.cnt={};S.sd=null;saveC()},
 vo:v=>{S.err='';const o=S.orders.find(x=>x.id==v);S.vo={id:v,r:'',s:!o.done}},
 vr:v=>{S.vo.r=v},
 vs:()=>{S.vo.s=!S.vo.s},
