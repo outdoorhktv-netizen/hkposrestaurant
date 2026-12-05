@@ -92,6 +92,17 @@ SELECT 1,1,
 FROM kv, json_each(kv.v) AS j
 WHERE kv.k='qr_tables';
 
-ALTER TABLE qr_security_events ADD COLUMN org_id INTEGER NOT NULL DEFAULT 1;
-ALTER TABLE qr_security_events ADD COLUMN branch_id INTEGER NOT NULL DEFAULT 1;
-CREATE INDEX IF NOT EXISTS qr_security_branch_time ON qr_security_events(branch_id,created_at);
+CREATE TABLE IF NOT EXISTS tenant_qr_security_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  org_id INTEGER NOT NULL,
+  branch_id INTEGER NOT NULL,
+  token_hash TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT DEFAULT '',
+  request_id TEXT UNIQUE,
+  fingerprint TEXT,
+  order_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS tenant_qr_security_branch_time ON tenant_qr_security_events(branch_id,created_at);
