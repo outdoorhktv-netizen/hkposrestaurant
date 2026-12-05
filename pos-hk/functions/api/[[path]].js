@@ -283,8 +283,47 @@ export async function onRequest(ctx) {
     }
 
     // ----- everything below needs a session -----
-    const staff = await currentStaff(request, env);
-    if (!staff) bad('請先登入', 401);
+    const staff=await currentStaff(request,env);
+    if(!staff)bad('請先登入',401);
+    const orgId=staff.active_org_id,branchId=staff.active_branch_id;
+    const branchAudit=(who,action,detail)=>audit(DB,who,action,detail,orgId,branchId);
+
+    // Head office branch selector and consolidated administration.
+    if(seg[0]==='context'&&method==='GET'){
+      const branches=staff.is_owner?(await DB.prepare('SELECT b.id AS branchId,b.org_id AS orgId,b.name AS branchName,b.code,o.name AS orgName,o.brand_name AS brandName FROM branches b JOIN organizations o ON o.id=b.org_id WHERE b.active=1 AND o.active=1 ORDER BY o.name,b.name').all()).results:(await DB.prepare('SELECT b.id AS branchId,b.org_id AS orgId,b.name AS branchName,b.code,o.name AS orgName,o.brand_name AS brandName FROM branches b JOIN organizations o ON o.id=b.org_id WHERE b.id=?').bind(branchId).all()).results;
+      return json({branches,currentBranchId:branchId,isOwner:!!staff.is_owner});
+    }
+    if(seg[0]==='context'&&method==='POST'){
+      if(!staff.is_owner)bad('只有總公司帳戶可以切換分店',403);
+      const bid=Number(body.branchId),target=await DB.prepare('SELECT id FROM branches WHERE id=? AND active=1').bind(bid).first();if(!target)bad('分店不存在或已停用',404);
+      return json({ok:true,me:me({...staff,active_branch_id:bid,active_org_id:(await DB.prepare('SELECT org_id FROM branches WHERE id=?').bind(bid).first()).org_id,branch_name:(await DB.prepare('SELECT name FROM branches WHERE id=?').bind(bid).first()).name})},200,{'set-cookie':cookieHeader(await makeToken(env,staff,bid),SESSION_SECONDS)});
+    }
+    if(seg[0]==='hq'&&staff.is_owner){
+      if(seg[1]==='organizations'&&method==='GET')return json({organizations:(await DB.prepare('SELECT id,name,brand_name,active,created_at FROM organizations ORDER BY id').all()).results});
+      if(seg[1]==='organizations'&&method==='POST'){
+        const name=String(body.name||'').trim().slice(0,60),brand=String(body.brandName||'').trim().slice(0,60),branchName=String(body.branchName||'總店').trim().slice(0,60),code=String(body.code||'MAIN').trim().toUpperCase().slice(0,12);
+        if(!name||!brand||!branchName||!/^[A-Z0-9-]{1,12}$/.test(code))bad('請填寫餐廳名稱、品牌名稱、首間分店及有效代碼');
+        const org=await DB.prepare('INSERT INTO organizations(name,brand_name,created_at) VALUES(?,?,?) RETURNING id').bind(name,brand,now).first();
+        const br=await DB.prepare('INSERT INTO branches(org_id,name,code,created_at) VALUES(?,?,?,?) RETURNING id').bind(org.id,branchName,code,now).first();
+        await audit(DB,staff.name,'hq_org_add',name+' / '+branchName,org.id,br.id);return json({organization:{id:org.id,name,brand_name:brand},branch:{id:br.id,name:branchName,code}});
+      }
+      if(seg[1]==='branches'&&method==='GET')return json({branches:(await DB.prepare('SELECT b.id,b.org_id,b.name,b.code,b.active,o.name AS org_name,o.brand_name FROM branches b JOIN organizations o ON o.id=b.org_id ORDER BY o.name,b.name').all()).results});
+      if(seg[1]==='branches'&&method==='POST'){
+        const org=await DB.prepare('SELECT id FROM organizations WHERE id=? AND active=1').bind(Number(body.orgId)).first(),name=String(body.name||'').trim().slice(0,60),code=String(body.code||'').trim().toUpperCase().slice(0,12);
+        if(!org||!name||!/^[A-Z0-9-]{1,12}$/.test(code))bad('分店資料不正確');
+        const br=await DB.prepare('INSERT INTO branches(org_id,name,code,created_at) VALUES(?,?,?,?) RETURNING id').bind(org.id,name,code,now).first();await audit(DB,staff.name,'hq_branch_add',name,org.id,br.id);return json({id:br.id,orgId:org.id,name,code});
+      }
+      if(seg[1]==='branches'&&seg[2]&&method==='PATCH'){
+        const b=await DB.prepare('SELECT id,org_id FROM branches WHERE id=?').bind(Number(seg[2])).first();if(!b)bad('搵唔到分店',404);
+        await DB.prepare('UPDATE branches SET active=? WHERE id=?').bind(body.active?1:0,b.id).run();await audit(DB,staff.name,'hq_branch_status','分店 '+b.id+(body.active?' 啟用':' 停用'),b.org_id,b.id);return json({ok:true});
+      }
+      if(seg[1]==='report'&&method==='GET'){
+        const from=String(url.searchParams.get('from')||''),to=String(url.searchParams.get('to')||'');if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(from)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(to))bad('日期格式唔啱');
+        const rows=(await DB.prepare('SELECT o.branch_id,o.org_id,o.data,b.name AS branch_name,org.name AS org_name,org.brand_name FROM orders o JOIN branches b ON b.id=o.branch_id JOIN organizations org ON org.id=o.org_id WHERE o.day>=? AND o.day<=? ORDER BY o.t DESC LIMIT 30000').bind(from,to).all()).results;
+        const map=new Map();for(const row of rows){let x=map.get(row.branch_id);if(!x){x={branchId:row.branch_id,orgId:row.org_id,restaurant:row.org_name,brand:row.brand_name,branch:row.branch_name,paidOrders:0,revenue:0,unpaidOrders:0,unpaidAmount:0,voidOrders:0};map.set(row.branch_id,x)}const o=JSON.parse(row.data);if(o.void){x.voidOrders++;continue}if(o.pay==='待付款'){x.unpaidOrders++;x.unpaidAmount+=Number(o.total)||0}else{x.paidOrders++;x.revenue+=Number(o.total)||0}}
+        const list=[...map.values()].map(x=>({...x,revenue:Math.round(x.revenue*100)/100,unpaidAmount:Math.round(x.unpaidAmount*100)/100}));const totals=list.reduce((a,x)=>({paidOrders:a.paidOrders+x.paidOrders,revenue:Math.round((a.revenue+x.revenue)*100)/100,unpaidOrders:a.unpaidOrders+x.unpaidOrders,unpaidAmount:Math.round((a.unpaidAmount+x.unpaidAmount)*100)/100,voidOrders:a.voidOrders+x.voidOrders}),{paidOrders:0,revenue:0,unpaidOrders:0,unpaidAmount:0,voidOrders:0});return json({branches:list,totals});
+      }
+    }
 
     // Manager-only menu photo upload (JPEG / PNG / WebP, max 5 MB)
     if (seg[0] === 'menu-images' && method === 'POST') {
@@ -298,7 +337,7 @@ export async function onRequest(ctx) {
       if (!ext) bad('只支援 JPG、PNG 或 WebP 圖片');
       const key = crypto.randomUUID() + '.' + ext;
       await env.IMAGES.put('menu/' + key, file.stream(), { httpMetadata: { contentType: file.type, cacheControl: 'public, max-age=31536000, immutable' } });
-      await audit(DB, staff.name, 'menu_image_upload', key);
+      await branchAudit(staff.name,'menu_image_upload',key);
       return json({ ok: true, url: '/api/public/images/' + key });
     }
 
