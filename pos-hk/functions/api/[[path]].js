@@ -182,7 +182,7 @@ export async function onRequest(ctx) {
     // ----- public QR ordering (no staff session; table is authenticated by an unguessable token) -----
     if (seg[0] === 'public' && seg[1] === 'menu' && method === 'GET') {
       const token = url.searchParams.get('token') || '';
-      const table=await DB.prepare('SELECT id,org_id,branch_id,table_name AS "table",token,active FROM qr_tables WHERE token=? AND active=1').bind(token).first();
+      const table=await DB.prepare('SELECT id,org_id,branch_id,table_name AS "table",token,active,(SELECT brand_name FROM organizations WHERE id=qr_tables.org_id) AS brand_name FROM qr_tables WHERE token=? AND active=1').bind(token).first();
       if(!table)bad('QR Code 無效或已停用',404);
       const securityRow=await tenantGet(DB,table.branch_id,'qr_security');
       const security = securityRow ? JSON.parse(securityRow.v) : { paused: false };
@@ -191,7 +191,7 @@ export async function onRequest(ctx) {
       if (!menuRow) bad('餐牌尚未設定', 503);
       const cfg = JSON.parse(menuRow.v);
       const menu = (cfg.menu || []).map((m) => { const { rec, ...item } = m; return { ...item, opts: (m.opts || []).map((g) => ({ ...g, ch: (g.ch || []).map((c) => { const { rec, ...choice } = c; return choice; }) })) }; });
-      return json({ table: table.table, menu, cats: cfg.cats || [], notes: cfg.notes || [], serviceRate: 10 });
+      return json({table:table.table,brandName:table.brand_name||'餐廳',menu,cats:cfg.cats||[],notes:cfg.notes||[],serviceRate:10});
     }
     if (seg[0] === 'public' && seg[1] === 'orders' && method === 'POST') {
       const token = String(body.token || '');
