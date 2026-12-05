@@ -209,6 +209,7 @@ export async function onRequest(ctx) {
         for (let gi=0; gi<(m.opts||[]).length; gi++) {
           const group=m.opts[gi], indexes=Array.isArray(choices[gi])?choices[gi]:[];
           if (group.req && !indexes.length) bad('請完成必選項目：'+group.g);
+          if (new Set(indexes.map(Number)).size !== indexes.length) bad('選項不可重複：'+group.g);
           if (!group.m && indexes.length>1) bad('選項不正確：'+group.g);
           for (const ix of indexes) {
             if (!Number.isInteger(Number(ix)) || Number(ix)<0 || Number(ix)>=(group.ch||[]).length) bad('選項不正確');
