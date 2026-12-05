@@ -248,13 +248,13 @@ export async function onRequest(ctx) {
       )`).run();
       const requestId = String(body.requestId || crypto.randomUUID());
       if (!/^[a-f0-9-]{36}$/i.test(requestId)) bad('訂單識別碼不正確');
-      const prior = await DB.prepare('SELECT order_id FROM qr_security_events WHERE request_id=?').bind(requestId).first();
+      const tokenHash = hex(await crypto.subtle.digest('SHA-256', enc.encode(token)));
+      const prior = await DB.prepare('SELECT order_id FROM qr_security_events WHERE request_id=? AND token_hash=?').bind(requestId, tokenHash).first();
       if (prior && prior.order_id) {
         const existing = await DB.prepare('SELECT id,t,data FROM orders WHERE id=?').bind(prior.order_id).first();
         if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
       }
       if (prior) bad('訂單正在處理，請勿重複提交；如未見訂單，請通知店員', 409);
-      const tokenHash = hex(await crypto.subtle.digest('SHA-256', enc.encode(token)));
       const fingerprint = JSON.stringify(items.map((i) => ({ id: i.id, q: i.q, choices: i.ch.map((x) => x.n), notes: i.notes })).sort((a,b) => a.id-b.id));
       const duplicate = await DB.prepare("SELECT id FROM qr_security_events WHERE token_hash=? AND fingerprint=? AND status='accepted' AND created_at>? ORDER BY id DESC LIMIT 1")
         .bind(tokenHash, fingerprint, now - 30000).first();
@@ -275,7 +275,7 @@ export async function onRequest(ctx) {
       const claim = await DB.prepare("INSERT OR IGNORE INTO qr_security_events(token_hash,table_name,created_at,status,detail,request_id,fingerprint) VALUES(?,?,?,'processing','訂單處理中',?,?)")
         .bind(tokenHash, table.table, now, requestId, fingerprint).run();
       if (!claim.meta?.changes) {
-        const existingClaim = await DB.prepare('SELECT order_id FROM qr_security_events WHERE request_id=?').bind(requestId).first();
+        const existingClaim = await DB.prepare('SELECT order_id FROM qr_security_events WHERE request_id=? AND token_hash=?').bind(requestId, tokenHash).first();
         if (existingClaim?.order_id) {
           const existing = await DB.prepare('SELECT id,t,data FROM orders WHERE id=?').bind(existingClaim.order_id).first();
           if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
