@@ -302,10 +302,32 @@ export async function onRequest(ctx) {
       if (!seg[1] && method === 'POST') {
         need(staff, 'manager', 'cashier');
         const o = cleanOrder(body, staff);
-        const day = hkDay(now);
+        const clientRef = String(body.clientRef || '');
+        let orderTime = now;
+        if (clientRef) {
+          if (!/^[a-f0-9-]{36}$/i.test(clientRef)) bad('離線同步識別碼不正確');
+          const requestedTime = Number(body.clientCreatedAt);
+          if (!Number.isSafeInteger(requestedTime) || requestedTime > now + 5 * 60000 || requestedTime < now - 30 * DAY) bad('訂單時間不正確');
+          orderTime = requestedTime;
+          await DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_client_ref ON orders(json_extract(data,'$.clientRef')) WHERE json_extract(data,'$.clientRef') IS NOT NULL").run();
+          const existing = await DB.prepare("SELECT id,t,data FROM orders WHERE json_extract(data,'$.clientRef')=?").bind(clientRef).first();
+          if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
+          o.clientRef = clientRef;
+          o.t = orderTime;
+        }
+        const day = hkDay(orderTime);
         const n = (await DB.prepare('INSERT INTO counters(day,n) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n').bind(day).first()).n;
         o.no = String(n).padStart(3, '0');
-        const r = await DB.prepare('INSERT INTO orders(day,t,u,data) VALUES(?,?,?,?) RETURNING id').bind(day, now, now, JSON.stringify(o)).first();
+        let r;
+        try {
+          r = await DB.prepare('INSERT INTO orders(day,t,u,data) VALUES(?,?,?,?) RETURNING id').bind(day, orderTime, now, JSON.stringify(o)).first();
+        } catch (error) {
+          if (clientRef) {
+            const existing = await DB.prepare("SELECT id,t,data FROM orders WHERE json_extract(data,'$.clientRef')=?").bind(clientRef).first();
+            if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
+          }
+          throw error;
+        }
         return json({ id: r.id, t: now, ...o });
       }
       if (!seg[1] && method === 'GET') {

@@ -55,6 +55,13 @@ const S={tab:'pos',cat:CATS[0],table:'1',svc:true,cart:[],pay:null,settle:null,r
 let QR_TABLES=[];
 try{S.orders=JSON.parse(LS.getItem('hkpos.orders')||'[]')}catch(e){}
 const save=()=>{try{LS.setItem('hkpos.orders',JSON.stringify(S.orders))}catch(e){}};
+const OFFLINE_KEY='hkpos.offlineOrderQueue';
+let offlineSyncBusy=false;
+const readOfflineQueue=()=>{try{const q=JSON.parse(localStorage.getItem(OFFLINE_KEY)||'[]');return Array.isArray(q)?q:[]}catch(e){return[]}};
+const writeOfflineQueue=q=>{try{localStorage.setItem(OFFLINE_KEY,JSON.stringify(q));return true}catch(e){return false}};
+function queueOfflineOrder(payload){const q=readOfflineQueue();q.push({clientRef:payload.clientRef,staffId:ME.id,staffName:ME.name,createdAt:Date.now(),payload});if(!writeOfflineQueue(q)){S.err='無法暫存：裝置儲存空間不足，請勿關閉頁面，先恢復網絡再試';return false}S.sy='⚠ 離線訂單已暫存 '+q.length+' 張；恢復網絡後同步';S.cart=[];S.pay=null;S.err='';return true}
+async function flushOfflineQueue(){if(offlineSyncBusy||!ME||!navigator.onLine)return;const q=readOfflineQueue();if(!q.length)return;offlineSyncBusy=true;let remaining=[],sent=0;try{for(let n=0;n<q.length;n++){const item=q[n];if(item.staffId!==ME.id){remaining.push(item);continue}try{const r=await api('POST','/orders',item.payload);if(!S.orders.some(x=>String(x.id)===String(r.id)))S.orders.push(r);sent++}catch(e){remaining.push(...q.slice(n));break}}writeOfflineQueue(remaining);if(sent)S.sy='✓ 已同步 '+sent+' 張離線訂單'+(remaining.length?'；仍有 '+remaining.length+' 張待同步':'');else if(remaining.length)S.sy='⚠ 有 '+remaining.length+' 張待同步；請使用原員工帳戶登入';if(S.tab==='pos'||S.tab==='orders')render()}finally{offlineSyncBusy=false}}
+
 const $=n=>'$'+(Math.round(n*10)/10).toString();
 const sameDay=o=>new Date(o.t).toDateString()==new Date().toDateString();
 const calc=()=>{const sub=S.cart.reduce((s,l)=>s+l.p*l.q,0),sv=S.svc&&S.table!=='外賣'?Math.round(sub)/10:0;return{sub,sv,total:sub+sv}};
@@ -155,6 +162,7 @@ if(first&&ME.role==='manager')seedRoll(c);
 if(S.sy.startsWith('⚠'))S.sy='';
 if(ME.role==='manager'&&S.tab==='staff')await loadStaff();
 if(ME.role==='manager'&&S.tab==='set')await loadBk();
+if(navigator.onLine&&readOfflineQueue().length)await flushOfflineQueue();
 sr()}catch(e){if(ME)fail(e)}
 if(ME){clearTimeout(TM);TM=setTimeout(poll,3000)}};
 const afterLogin=async j=>{ME=j.me;S.lg=null;S.err='';CUR=0;S.orders=[];S.cart=[];let t='pos';try{t=LS.getItem('hkpos.tab')||t}catch(e){}S.tab=TABS[ME.role].includes(t)?t:TABS[ME.role][0];render();if(ME.role==='manager'&&S.tab==='qr')loadQRTables().then(render);poll()};
@@ -276,9 +284,10 @@ oadd:()=>{grab();S.ed.opts.push({g:'',req:false,m:false,t:''})},
 odel:v=>{grab();S.ed.opts.splice(v,1)},
 inc:v=>S.cart[v].q++,dec:v=>{if(--S.cart[v].q<1)S.cart.splice(v,1)},
 note:v=>{const[i,n]=v.split('|'),a=S.cart[i].notes,k=a.indexOf(n);k<0?a.push(n):a.splice(k,1)},
+offlineRetry:()=>flushOfflineQueue(),
 co:()=>{S.err='';if(S.cart.length)S.pay={m:'現金',cash:''}},pm:v=>S.pay.m=v,cancel:()=>S.pay=null,
-ok:()=>{if(S.busy)return;const c=calc(),cash=parseFloat(S.pay.cash),o={table:S.table,items:S.cart,...c,svc:S.svc,pay:S.pay.m,cash:S.pay.m==='現金'&&cash>=c.total?cash:null,done:false};o.dd=ded(S.cart);S.busy=1;S.err='';
-api('POST','/orders',cp(slim(o))).then(r=>{if(!S.orders.some(x=>x.id===r.id))S.orders.push(r);S.rcpt=r;S.cart=[];S.pay=null}).catch(e=>{S.err=e.message}).finally(()=>{S.busy=0;render()})},
+ok:()=>{if(S.busy||!S.pay)return;const c=calc(),cash=parseFloat(S.pay.cash),o={table:S.table,items:S.cart,...c,svc:S.svc,pay:S.pay.m,cash:S.pay.m==='現金'&&cash>=c.total?cash:null,done:false};o.dd=ded(S.cart);const payload=slim(o);payload.dd=o.dd;payload.clientRef=crypto.randomUUID();payload.clientCreatedAt=Date.now();if(!navigator.onLine){payload.pay='待付款';payload.cash=null;if(queueOfflineOrder(payload))render();return}S.busy=1;S.err='';
+api('POST','/orders',payload).then(r=>{if(!S.orders.some(x=>x.id===r.id))S.orders.push(r);S.rcpt=r;S.cart=[];S.pay=null}).catch(e=>{if(e instanceof TypeError||!navigator.onLine||e.code>=500){payload.pay='待付款';payload.cash=null;if(!queueOfflineOrder(payload))S.err='訂單未能送出，亦未能暫存，請先恢復網絡'}else S.err=e.message}).finally(()=>{S.busy=0;render()})},
 done:v=>{const o=S.orders.find(x=>x.id==v);if(!o)return;api('POST','/orders/'+v+'/done',{done:!o.done}).then(r=>{o.done=r.done;render()}).catch(e=>fail(e))},
 kitchenReprint:v=>{const o=S.orders.find(x=>String(x.id)===String(v));if(o)printKitchenTicket(o,true)},
 kitchenPrintStart:()=>{try{const w=window.open('','hkposKitchenPrinter','width=420,height=720');if(!w){kitchenPrintStatus='瀏覽器封鎖彈出視窗，請允許此網站彈出視窗';render();return}kitchenPrintWindow=w;kitchenPrintEnabled=true;kitchenPrintStatus='打印站已連接，等待新訂單';w.document.open();w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>HK POS 廚房打印站</title></head><body style="font:16px sans-serif;padding:24px">HK POS 廚房打印站已就緒。請保持此視窗開啟。<br><small>新訂單會自動送到此視窗打印。</small></body></html>');w.document.close();render()}catch(e){kitchenPrintStatus='無法啟用打印站：'+e.message;render()}},
@@ -302,7 +311,7 @@ document.addEventListener('change',e=>{if(e.target.id==='eimg'){uploadMenuImage(
 document.addEventListener('input',e=>{if(e.target.id==='settleCash'&&S.settle){S.settle.cash=e.target.value;return}if(e.target.id!=='cash')return;S.pay.cash=e.target.value;const c=calc(),v=parseFloat(e.target.value);document.getElementById('chg').textContent=v>=c.total?'找續 '+$(v-c.total):''});
 const btn=(a,v,t,on,x='')=>`<button class="${on?'on':''} ${x}" data-a="${a}" data-v="${v}">${t}</button>`;
 function pos(){const c=calc();
-return `<div class="g2"><section><div class="row">${CATS.map(k=>btn('cat',k,k,k===S.cat)).join('')}</div>
+const queued=readOfflineQueue();const mine=queued.filter(x=>x.staffId===ME.id).length;return `${queued.length?`<div class="card" style="margin-bottom:10px;border-color:var(--ac)"><b>離線訂單同步</b><p class="mu" style="font-size:13px">${mine} 張屬於目前員工，${queued.length-mine} 張屬於其他員工。恢復網絡後會自動同步；其他員工訂單需由原員工登入同步。</p>${btn('offlineRetry','','立即重試同步',1,'pri')}</div>`:''}<div class="g2"><section><div class="row">${CATS.map(k=>btn('cat',k,k,k===S.cat)).join('')}</div>
 <div class="items">${MENU.filter(m=>m.c===S.cat).map(m=>`<button data-a="add" data-v="${m.id}" ${m.off||short(m)||!onSch(m)?'disabled style="opacity:.4"':''}><b>${m.n}</b><br><small>${m.off?'暫停供應':!onSch(m)?m.sch.f+'–'+m.sch.t+' 供應':short(m)?'食材不足':$(m.p)}</small></button>`).join('')}</div></section>
 <aside class="card"><div class="row">${TBL.map(t=>btn('tbl',t,t==='外賣'?t:'枱'+t,t===S.table)).join('')}</div>
 ${S.cart.length?S.cart.map((l,i)=>`<div class="line"><div class="t"><span>${l.n}${l.ch&&l.ch.length?`<br><small class="mu">${l.ch.map(chT).join('、')}</small>`:''}</span><span class="q">${btn('dec',i,'−')} ${l.q} ${btn('inc',i,'+')}</span><b>${$(l.p*l.q)}</b></div>
@@ -372,9 +381,9 @@ if(S.ed)return medit();
 if(S.pick)return pickM();
 if(S.vo)return voM();
 if(S.settle){return `<div class="ov"><div class="card"><b>QR 訂單收款</b><p class="mu">訂單 #${S.settle.id}</p><div class="row" style="margin-top:10px">${PAY.map(p=>btn('settlePay',p,p,p===S.settle.m)).join('')}</div>${S.settle.m==='現金'?'<input id="settleCash" type="number" inputmode="decimal" placeholder="收款金額（可留空＝剛好）" value="'+esc(S.settle.cash||'')+'">':''}${S.err?`<p style="color:var(--ac)">${esc(S.err)}</p>`:''}<div class="row" style="margin-top:10px">${btn('settleOk','','確認收款',1,'pri')}${btn('settleCancel','','取消')}</div></div></div>`}
-if(S.pay){const c=calc();return `<div class="ov"><div class="card"><b>結帳 · ${$(c.total)}</b><div class="row" style="margin-top:10px">${PAY.map(p=>btn('pm',p,p,p===S.pay.m)).join('')}</div>
+if(S.pay){const c=calc();return `<div class="ov"><div class="card"><b>${navigator.onLine?'結帳':'離線暫存訂單'} · ${$(c.total)}</b>${!navigator.onLine?'<p class="mu" style="font-size:13px">目前網絡中斷。訂單會安全暫存在此裝置，恢復網絡後自動同步，並暫列為待付款。</p>':''}<div class="row" style="margin-top:10px">${PAY.map(p=>btn('pm',p,p,p===S.pay.m)).join('')}</div>
 ${S.pay.m==='現金'?`<input id="cash" type="number" inputmode="decimal" placeholder="收款金額(可留空=剛好)" value="${S.pay.cash}"><p id="chg" class="big"></p>`:''}
-<div class="row">${S.err?`<p style="flex-basis:100%;color:var(--ac)">${esc(S.err)}</p>`:''}${btn('ok','',S.busy?'處理中…':'確認收款',1,'pri')}${btn('cancel','','返回')}</div></div></div>`}
+<div class="row">${S.err?`<p style="flex-basis:100%;color:var(--ac)">${esc(S.err)}</p>`:''}${btn('ok','',S.busy?'處理中…':(!navigator.onLine?'暫存訂單':'確認收款'),1,'pri')}${btn('cancel','','返回')}</div></div></div>`}
 if(S.rcpt){const o=S.rcpt;let rw='80mm';try{rw=localStorage.getItem('hkpos.receiptWidth')||'80mm'}catch(e){}return `<div class="ov"><div class="card"><div class="rc">${'*** 收據 #'+o.no+' ***'}
 ${o.table==='外賣'?'外賣':'枱號 '+o.table}  ${new Date(o.t).toLocaleString('zh-HK')}
 ${o.items.map(i=>i.n+' ×'+i.q+'  '+$(i.p*i.q)+((i.ch||[]).length||i.notes.length?'\n  ('+(i.ch||[]).map(c=>c.n).concat(i.notes).join(',')+')':'')).join('\n')}
@@ -392,5 +401,6 @@ document.getElementById('nav').innerHTML=ME?(TABS[ME.role]||[]).map(k=>btn('tab'
 document.getElementById('app').innerHTML=ME?(({pos,orders,report,menu:menuPg,qr:qrPg,stock:stockPg,cash:cashPg,kds:kdsPg,staff:staffPg,set:setPg})[S.tab]||pos)()+modal():loginPg();
 if(ME&&S.tab==='qr'&&window.QRCode){document.querySelectorAll('[data-qr-token]').forEach(el=>{if(!el.dataset.done){new QRCode(el,{text:location.origin+'/order.html?t='+el.dataset.qrToken,width:150,height:150,correctLevel:QRCode.CorrectLevel.M});el.dataset.done='1'}})}
 const i=document.getElementById('cash');if(i)i.focus()}
+window.addEventListener('online',()=>flushOfflineQueue());
 render();boot();
 </script></body></html>
