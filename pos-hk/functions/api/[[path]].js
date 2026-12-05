@@ -2,7 +2,8 @@
 // Bindings needed: DB (D1) and SESSION_SECRET (secret/environment variable).
 
 const ROLES = ['manager', 'cashier', 'kitchen'];
-const PAYS = ['現金', '八達通', 'FPS', 'PayMe', '支付寶HK', '微信支付HK', '信用卡'];
+const PAYS = ['現金', '八達通', 'FPS', 'PayMe', '支付寶HK', '微信支付HK', '信用卡', '待付款'];
+const SETTLE_PAYS = PAYS.filter((p) => p !== '待付款');
 const REASONS = ['客人取消', '落錯單', '食物有問題', '其他'];
 const CFG = { menu: ['manager'], stock: ['manager'], cash: ['manager', 'cashier'] };
 const CFG_READ = { manager: ['menu', 'stock', 'cash'], cashier: ['menu', 'stock', 'cash'], kitchen: [] };
@@ -173,6 +174,63 @@ export async function onRequest(ctx) {
       return json({ ok: true }, 200, { 'set-cookie': cookieHeader('', 0) });
     }
 
+    // ----- public QR ordering (no staff session; table is authenticated by an unguessable token) -----
+    if (seg[0] === 'public' && seg[1] === 'menu' && method === 'GET') {
+      const token = url.searchParams.get('token') || '';
+      const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_tables'").first();
+      const tables = row ? JSON.parse(row.v) : [];
+      const table = tables.find((x) => x.token === token && x.active);
+      if (!table) bad('QR Code 無效或已停用', 404);
+      const menuRow = await DB.prepare("SELECT v FROM kv WHERE k='menu'").first();
+      if (!menuRow) bad('餐牌尚未設定', 503);
+      const cfg = JSON.parse(menuRow.v);
+      return json({ table: table.table, menu: cfg.menu || [], cats: cfg.cats || [], notes: cfg.notes || [], serviceRate: 10 });
+    }
+    if (seg[0] === 'public' && seg[1] === 'orders' && method === 'POST') {
+      const token = String(body.token || '');
+      const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_tables'").first();
+      const tables = row ? JSON.parse(row.v) : [];
+      const table = tables.find((x) => x.token === token && x.active);
+      if (!table) bad('QR Code 無效或已停用', 404);
+      if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) bad('請選擇餐點');
+      const menuRow = await DB.prepare("SELECT v FROM kv WHERE k='menu'").first();
+      if (!menuRow) bad('餐牌尚未設定', 503);
+      const cfg = JSON.parse(menuRow.v), menu = cfg.menu || [], allowedNotes = cfg.notes || [];
+      const items = [], ddMap = {};
+      const addRecipe = (recipe, qty) => (recipe || []).forEach((r) => { const n=String(r.n||'').slice(0,40), a=Number(r.a); if(n && Number.isFinite(a) && a>0) ddMap[n]=(ddMap[n]||0)+a*qty; });
+      for (const raw of body.items) {
+        const m = menu.find((x) => String(x.id) === String(raw.id));
+        const q = Number(raw.q);
+        if (!m || m.off || !Number.isInteger(q) || q < 1 || q > 20) bad('餐點已停售或數量不正確');
+        const choices = Array.isArray(raw.choices) ? raw.choices : [];
+        const selected = [];
+        for (let gi=0; gi<(m.opts||[]).length; gi++) {
+          const group=m.opts[gi], indexes=Array.isArray(choices[gi])?choices[gi]:[];
+          if (group.req && !indexes.length) bad('請完成必選項目：'+group.g);
+          if (!group.m && indexes.length>1) bad('選項不正確：'+group.g);
+          for (const ix of indexes) {
+            if (!Number.isInteger(Number(ix)) || Number(ix)<0 || Number(ix)>=(group.ch||[]).length) bad('選項不正確');
+            const choice=group.ch[Number(ix)];
+            selected.push({n:String(choice.n).slice(0,40),p:rnd(Number(choice.p)||0),rec:choice.rec||[]});
+          }
+        }
+        const notes=(Array.isArray(raw.notes)?raw.notes:[]).filter((n)=>allowedNotes.includes(n)).slice(0,8).map((n)=>String(n).slice(0,20));
+        const price=rnd(Number(m.p)||0)+selected.reduce((sum,c)=>sum+c.p,0);
+        addRecipe(m.rec,q);
+        selected.forEach((c)=>{const linked=menu.find((x)=>x.n===c.n);addRecipe(c.rec&&c.rec.length?c.rec:(linked&&linked.rec)||[],q)});
+        items.push({id:Number(m.id)||0,n:String(m.n).slice(0,40),p:price,q,notes,ch:selected.map((c)=>({n:c.n,p:c.p}))});
+      }
+      const dd=Object.entries(ddMap).map(([n,a])=>({n,a:rnd(a)}));
+      const order=cleanOrder({table:table.table,items,svc:true,pay:'待付款',dd},{name:'QR客人',id:0});
+      order.source='QR';
+      const day=hkDay(now);
+      const n=(await DB.prepare('INSERT INTO counters(day,n) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n').bind(day).first()).n;
+      order.no=String(n).padStart(3,'0');
+      const r=await DB.prepare('INSERT INTO orders(day,t,u,data) VALUES(?,?,?,?) RETURNING id').bind(day,now,now,JSON.stringify(order)).first();
+      await audit(DB,'QR客人','qr_order',`#${order.no} 枱${table.table}`);
+      return json({id:r.id,t:now,...order},201);
+    }
+
     // ----- everything below needs a session -----
     const staff = await currentStaff(request, env);
     if (!staff) bad('請先登入', 401);
@@ -237,6 +295,23 @@ export async function onRequest(ctx) {
         if (!r) bad('搵唔到訂單', 404);
         return json({ done });
       }
+      if (id && seg[2] === 'pay' && method === 'POST') {
+        need(staff, 'manager', 'cashier');
+        if (!SETTLE_PAYS.includes(body.pay)) bad('付款方式唔啱');
+        const row = await DB.prepare('SELECT data FROM orders WHERE id=?').bind(id).first();
+        if (!row) bad('搵唔到訂單',404);
+        const order = JSON.parse(row.data);
+        if (order.source !== 'QR' || order.pay !== '待付款') bad('呢張單唔需要收款');
+        let cash = null;
+        if (body.pay === '現金' && body.cash != null && body.cash !== '') {
+          cash = Number(body.cash);
+          if (!Number.isFinite(cash) || cash < order.total) bad('收款金額不足');
+        }
+        await DB.prepare("UPDATE orders SET data=json_set(data,'$.pay',json(?),'$.cash',json(?),'$.paidBy',?),u=? WHERE id=?")
+          .bind(JSON.stringify(body.pay), cash == null ? 'null' : JSON.stringify(cash), staff.name, now, id).run();
+        await audit(DB, staff.name, 'qr_order_paid', `#${order.no} ${body.pay}`);
+        return json({ pay: body.pay, cash });
+      }
       if (id && seg[2] === 'void' && method === 'POST') {
         need(staff, 'manager', 'cashier');
         if (!REASONS.includes(body.reason)) bad('請揀原因');
@@ -259,6 +334,34 @@ export async function onRequest(ctx) {
         await DB.prepare('UPDATE orders SET data=json_patch(data,?),u=? WHERE id=?').bind(JSON.stringify(patch), now, id).run();
         await audit(DB, staff.name, 'void', `#${o.no} $${o.total} ${body.reason}${body.restock ? ' 退庫存' : ''} 批准:${approver.name}`);
         return json(patch);
+      }
+    }
+
+    // QR table management
+    if (seg[0] === 'qr-tables') {
+      need(staff, 'manager');
+      const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_tables'").first();
+      const tables = row ? JSON.parse(row.v) : [];
+      if (!seg[1] && method === 'GET') return json({ tables });
+      if (!seg[1] && method === 'POST') {
+        const table = String(body.table || '').trim().slice(0,12);
+        if (!/^[\p{L}\p{N}-]{1,12}$/u.test(table)) bad('枱號只可使用中英文、數字或連字號（最多 12 字）');
+        if (tables.some((x) => x.table === table)) bad('呢個枱號已經有 QR Code');
+        const token = b64u(crypto.getRandomValues(new Uint8Array(24)).buffer);
+        tables.push({ table, token, active: true, createdAt: now });
+        await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_tables',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
+          .bind(JSON.stringify(tables), now, staff.name).run();
+        await audit(DB, staff.name, 'qr_table_add', table);
+        return json({ table, token, active: true });
+      }
+      if (seg[1] && method === 'PATCH') {
+        const target = tables.find((x) => x.token === seg[1]);
+        if (!target) bad('搵唔到 QR Code',404);
+        target.active = !!body.active;
+        await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_tables',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
+          .bind(JSON.stringify(tables), now, staff.name).run();
+        await audit(DB, staff.name, 'qr_table_edit', target.table + (target.active?' 啟用':' 停用'));
+        return json({ table: target.table, active: target.active });
       }
     }
 
