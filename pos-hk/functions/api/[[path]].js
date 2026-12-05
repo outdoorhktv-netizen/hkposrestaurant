@@ -42,8 +42,8 @@ function safeEq(a, b) {
 async function hmacKey(secret) {
   return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
-async function makeToken(env, staff) {
-  const payload = b64u(enc.encode(JSON.stringify({ sid: staff.id, v: staff.salt.slice(0, 8), exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS })));
+async function makeToken(env,staff,branchId=staff.branch_id){
+  const payload=b64u(enc.encode(JSON.stringify({sid:staff.id,v:staff.salt.slice(0,8),bid:branchId,exp:Math.floor(Date.now()/1000)+SESSION_SECONDS})));
   const sig = await crypto.subtle.sign('HMAC', await hmacKey(env.SESSION_SECRET), enc.encode(payload));
   return payload + '.' + b64u(sig);
 }
@@ -65,13 +65,17 @@ async function currentStaff(request, env) {
   const m = /(?:^|;\s*)pos_s=([^;]+)/.exec(request.headers.get('cookie') || '');
   const p = await readToken(env, m && m[1]);
   if (!p) return null;
-  const s = await env.DB.prepare('SELECT id,name,role,salt FROM staff WHERE id=? AND active=1').bind(p.sid).first();
-  if (!s || s.salt.slice(0, 8) !== p.v) return null; // PIN reset or deactivated => session ends
-  return s;
+  const s=await env.DB.prepare('SELECT id,name,role,salt,org_id,branch_id,is_owner FROM staff WHERE id=? AND active=1').bind(p.sid).first();
+  if(!s||s.salt.slice(0,8)!==p.v)return null;
+  const bid=s.is_owner?(Number(p.bid)||s.branch_id):s.branch_id;
+  const b=await env.DB.prepare('SELECT b.id,b.org_id,b.name,b.code,o.name AS org_name,o.brand_name FROM branches b JOIN organizations o ON o.id=b.org_id WHERE b.id=? AND b.active=1 AND o.active=1').bind(bid).first();
+  if(!b||(!s.is_owner&&b.org_id!==s.org_id))return null;
+  return {...s,active_org_id:b.org_id,active_branch_id:b.id,branch_name:b.name,org_name:b.org_name,brand_name:b.brand_name};
 }
-const me = (s) => ({ id: s.id, name: s.name, role: s.role });
-const audit = (db, who, action, detail) =>
-  db.prepare('INSERT INTO audit(t,staff,action,detail) VALUES(?,?,?,?)').bind(Date.now(), who, action, detail || '').run();
+const me=s=>({id:s.id,name:s.name,role:s.role,isOwner:!!s.is_owner,orgId:s.active_org_id,branchId:s.active_branch_id,orgName:s.org_name,brandName:s.brand_name,branchName:s.branch_name});
+const audit=(db,who,action,detail,orgId=1,branchId=1)=>db.prepare('INSERT INTO audit(t,staff,action,detail,org_id,branch_id) VALUES(?,?,?,?,?,?)').bind(Date.now(),who,action,detail||'',orgId,branchId).run();
+const tenantGet=(db,branchId,key)=>db.prepare('SELECT v FROM tenant_kv WHERE branch_id=? AND k=?').bind(branchId,key).first();
+const tenantPut=(db,orgId,branchId,key,value,now,who)=>db.prepare('INSERT INTO tenant_kv(org_id,branch_id,k,v,u,who) VALUES(?,?,?,?,?,?) ON CONFLICT(branch_id,k) DO UPDATE SET org_id=excluded.org_id,v=excluded.v,u=excluded.u,who=excluded.who').bind(orgId,branchId,key,JSON.stringify(value),now,who).run();
 const need = (s, ...roles) => { if (!s) bad('請先登入', 401); if (!roles.includes(s.role)) bad('冇權限做呢個操作', 403); };
 const validPin = (p) => typeof p === 'string' && /^\d{4,8}$/.test(p);
 const validName = (n) => typeof n === 'string' && n.trim().length >= 1 && n.trim().length <= 20 && !/[<>&"'`]/.test(n);
@@ -110,15 +114,7 @@ const stripForKitchen = (o) => ({
 });
 const rowToOrder = (r) => ({ id: r.id, t: r.t, ...JSON.parse(r.data) });
 
-async function ensureBackup(env, now) {
-  const day = hkDay(now);
-  const have = await env.DB.prepare('SELECT 1 AS x FROM backups WHERE day=?').bind(day).first();
-  if (have) return;
-  const rows = (await env.DB.prepare('SELECT k,v FROM kv').all()).results;
-  const snap = {}; rows.forEach((r) => { snap[r.k] = JSON.parse(r.v); });
-  await env.DB.prepare('INSERT OR IGNORE INTO backups(day,data,t) VALUES(?,?,?)').bind(day, JSON.stringify(snap), now).run();
-  await env.DB.prepare('DELETE FROM backups WHERE day NOT IN (SELECT day FROM backups ORDER BY day DESC LIMIT 30)').run();
-}
+async function ensureBackup(env,now,orgId,branchId){const day=hkDay(now);const have=await env.DB.prepare('SELECT 1 AS x FROM tenant_backups WHERE branch_id=? AND day=?').bind(branchId,day).first();if(have)return;const rows=(await env.DB.prepare('SELECT k,v FROM tenant_kv WHERE branch_id=?').bind(branchId).all()).results;const snap={};rows.forEach(r=>snap[r.k]=JSON.parse(r.v));await env.DB.prepare('INSERT OR IGNORE INTO tenant_backups(branch_id,day,data,t) VALUES(?,?,?,?)').bind(branchId,day,JSON.stringify(snap),now).run();await env.DB.prepare('DELETE FROM tenant_backups WHERE branch_id=? AND day NOT IN (SELECT day FROM tenant_backups WHERE branch_id=? ORDER BY day DESC LIMIT 30)').bind(branchId,branchId).run();}
 
 // ---------- main handler ----------
 export async function onRequest(ctx) {
@@ -151,8 +147,7 @@ export async function onRequest(ctx) {
       if (n > 0) bad('已經設定過', 403);
       if (!validName(body.name) || !validPin(body.pin)) bad('名稱要 1–20 字,PIN 要 4–8 位數字');
       const salt = newSalt();
-      const r = await DB.prepare('INSERT INTO staff(name,role,pin_hash,salt,created_at) VALUES(?,?,?,?,?) RETURNING id,name,role,salt')
-        .bind(body.name.trim(), 'manager', await hashPin(body.pin, salt), salt, now).first();
+      const r=await DB.prepare('INSERT INTO staff(name,role,pin_hash,salt,created_at,org_id,branch_id,is_owner) VALUES(?,?,?,?,?,1,1,1) RETURNING id,name,role,salt,org_id,branch_id,is_owner').bind(body.name.trim(),'manager',await hashPin(body.pin,salt),salt,now).first();
       await audit(DB, r.name, 'setup', '建立第一個店長帳戶');
       return json({ me: me(r) }, 200, { 'set-cookie': cookieHeader(await makeToken(env, r), SESSION_SECONDS) });
     }
@@ -169,7 +164,7 @@ export async function onRequest(ctx) {
       }
       await DB.prepare('UPDATE staff SET fails=0,locked_until=0 WHERE id=?').bind(s.id).run();
       await audit(DB, s.name, 'login', s.role);
-      return json({ me: me(s) }, 200, { 'set-cookie': cookieHeader(await makeToken(env, s), SESSION_SECONDS) });
+      return json({ me: me(s) }, 200, { 'set-cookie': cookieHeader(await makeToken(env,s,s.branch_id),SESSION_SECONDS) });
     }
     if (seg[0] === 'logout' && method === 'POST') {
       return json({ ok: true }, 200, { 'set-cookie': cookieHeader('', 0) });
@@ -187,14 +182,12 @@ export async function onRequest(ctx) {
     // ----- public QR ordering (no staff session; table is authenticated by an unguessable token) -----
     if (seg[0] === 'public' && seg[1] === 'menu' && method === 'GET') {
       const token = url.searchParams.get('token') || '';
-      const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_tables'").first();
-      const tables = row ? JSON.parse(row.v) : [];
-      const table = tables.find((x) => x.token === token && x.active);
-      if (!table) bad('QR Code 無效或已停用', 404);
-      const securityRow = await DB.prepare("SELECT v FROM kv WHERE k='qr_security'").first();
+      const table=await DB.prepare('SELECT id,org_id,branch_id,table_name AS table,token,active FROM qr_tables WHERE token=? AND active=1').bind(token).first();
+      if(!table)bad('QR Code 無效或已停用',404);
+      const securityRow=await tenantGet(DB,table.branch_id,'qr_security');
       const security = securityRow ? JSON.parse(securityRow.v) : { paused: false };
       if (security.paused) bad('餐廳暫停 QR 自助點餐，請通知店員', 503);
-      const menuRow = await DB.prepare("SELECT v FROM kv WHERE k='menu'").first();
+      const menuRow=await tenantGet(DB,table.branch_id,'menu');
       if (!menuRow) bad('餐牌尚未設定', 503);
       const cfg = JSON.parse(menuRow.v);
       const menu = (cfg.menu || []).map((m) => { const { rec, ...item } = m; return { ...item, opts: (m.opts || []).map((g) => ({ ...g, ch: (g.ch || []).map((c) => { const { rec, ...choice } = c; return choice; }) })) }; });
@@ -202,11 +195,9 @@ export async function onRequest(ctx) {
     }
     if (seg[0] === 'public' && seg[1] === 'orders' && method === 'POST') {
       const token = String(body.token || '');
-      const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_tables'").first();
-      const tables = row ? JSON.parse(row.v) : [];
-      const table = tables.find((x) => x.token === token && x.active);
-      if (!table) bad('QR Code 無效或已停用', 404);
-      const securityRow = await DB.prepare("SELECT v FROM kv WHERE k='qr_security'").first();
+      const table=await DB.prepare('SELECT id,org_id,branch_id,table_name AS table,token,active FROM qr_tables WHERE token=? AND active=1').bind(token).first();
+      if(!table)bad('QR Code 無效或已停用',404);
+      const securityRow=await tenantGet(DB,table.branch_id,'qr_security');
       const security = securityRow ? JSON.parse(securityRow.v) : { paused: false };
       if (security.paused) bad('餐廳暫停 QR 自助點餐，請通知店員', 503);
       if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) bad('請選擇餐點');
@@ -241,43 +232,40 @@ export async function onRequest(ctx) {
       }
       const dd=Object.entries(ddMap).map(([n,a])=>({n,a:rnd(a)}));
       // QR abuse protection: stable request IDs, per-table throttling and duplicate-basket warning.
-      await DB.prepare(`CREATE TABLE IF NOT EXISTS qr_security_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL, table_name TEXT NOT NULL,
+      await DB.prepare(`CREATE TABLE IF NOT EXISTS tenant_qr_security_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, branch_id INTEGER NOT NULL, token_hash TEXT NOT NULL, table_name TEXT NOT NULL,
         created_at INTEGER NOT NULL, status TEXT NOT NULL, detail TEXT DEFAULT '',
         request_id TEXT UNIQUE, fingerprint TEXT, order_id INTEGER
       )`).run();
       const requestId = String(body.requestId || crypto.randomUUID());
       if (!/^[a-f0-9-]{36}$/i.test(requestId)) bad('訂單識別碼不正確');
       const tokenHash = hex(await crypto.subtle.digest('SHA-256', enc.encode(token)));
-      const prior = await DB.prepare('SELECT order_id FROM qr_security_events WHERE request_id=? AND token_hash=?').bind(requestId, tokenHash).first();
+      const prior = await DB.prepare('SELECT order_id FROM tenant_qr_security_events WHERE request_id=? AND token_hash=? AND branch_id=?').bind(requestId,tokenHash,table.branch_id).first();
       if (prior && prior.order_id) {
-        const existing = await DB.prepare('SELECT id,t,data FROM orders WHERE id=?').bind(prior.order_id).first();
+        const existing = await DB.prepare('SELECT id,t,data FROM orders WHERE id=? AND branch_id=?').bind(prior.order_id,table.branch_id).first();
         if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
       }
       if (prior) bad('訂單正在處理，請勿重複提交；如未見訂單，請通知店員', 409);
       const fingerprint = JSON.stringify(items.map((i) => ({ id: i.id, q: i.q, choices: i.ch.map((x) => x.n), notes: i.notes })).sort((a,b) => a.id-b.id));
-      const duplicate = await DB.prepare("SELECT id FROM qr_security_events WHERE token_hash=? AND fingerprint=? AND status='accepted' AND created_at>? ORDER BY id DESC LIMIT 1")
-        .bind(tokenHash, fingerprint, now - 30000).first();
+      const duplicate = await DB.prepare("SELECT id FROM tenant_qr_security_events WHERE token_hash=? AND fingerprint=? AND branch_id=? AND status='accepted' AND created_at>? ORDER BY id DESC LIMIT 1")
+        .bind(tokenHash,fingerprint,table.branch_id,now-30000).first();
       if (duplicate && !body.confirmDuplicate) {
-        await DB.prepare("INSERT INTO qr_security_events(token_hash,table_name,created_at,status,detail,fingerprint) VALUES(?,?,?,'duplicate_warning','30秒內出現相同餐點組合',?)")
-          .bind(tokenHash, table.table, now, fingerprint).run();
-        await audit(DB,'QR安全防護','qr_duplicate_warning',`枱${table.table} 30秒內相同餐點組合`);
+        await DB.prepare("INSERT INTO tenant_qr_security_events(org_id,branch_id,token_hash,table_name,created_at,status,detail,fingerprint) VALUES(?,?,?,?,?,'duplicate_warning','30秒內出現相同餐點組合',?)").bind(table.org_id,table.branch_id,tokenHash,table.table,now,fingerprint).run();
+        await audit(DB,'QR安全防護','qr_duplicate_warning',`枱${table.table} 30秒內相同餐點組合`,table.org_id,table.branch_id);
         bad('偵測到這張枱在 30 秒內已送出相同餐點。若確定是另一張新訂單，請再次確認。', 409);
       }
-      const counts = await DB.prepare("SELECT SUM(CASE WHEN created_at>? THEN 1 ELSE 0 END) AS minute_count, COUNT(*) AS ten_minute_count FROM qr_security_events WHERE token_hash=? AND status='accepted' AND created_at>?")
-        .bind(now - 60000, tokenHash, now - 600000).first();
+      const counts = await DB.prepare("SELECT SUM(CASE WHEN created_at>? THEN 1 ELSE 0 END) AS minute_count, COUNT(*) AS ten_minute_count FROM tenant_qr_security_events WHERE token_hash=? AND branch_id=? AND status='accepted' AND created_at>?")
+        .bind(now-60000,tokenHash,table.branch_id,now-600000).first();
       if (Number(counts?.minute_count || 0) >= 5 || Number(counts?.ten_minute_count || 0) >= 20) {
-        await DB.prepare("INSERT INTO qr_security_events(token_hash,table_name,created_at,status,detail) VALUES(?,?,?,'rate_limited','超出餐枱下單頻率限制')")
-          .bind(tokenHash, table.table, now).run();
-        await audit(DB,'QR安全防護','qr_rate_limited',`枱${table.table} 下單頻率超出限制`);
+        await DB.prepare("INSERT INTO tenant_qr_security_events(org_id,branch_id,token_hash,table_name,created_at,status,detail) VALUES(?,?, ?,?,?,'rate_limited','超出餐枱下單頻率限制')").bind(table.org_id,table.branch_id,tokenHash,table.table,now).run();
+        await audit(DB,'QR安全防護','qr_rate_limited',`枱${table.table} 下單頻率超出限制`,table.org_id,table.branch_id);
         bad('這張枱下單太頻密，請稍等一會或通知店員。', 429);
       }
-      const claim = await DB.prepare("INSERT OR IGNORE INTO qr_security_events(token_hash,table_name,created_at,status,detail,request_id,fingerprint) VALUES(?,?,?,'processing','訂單處理中',?,?)")
-        .bind(tokenHash, table.table, now, requestId, fingerprint).run();
+      const claim = await DB.prepare("INSERT OR IGNORE INTO tenant_qr_security_events(org_id,branch_id,token_hash,table_name,created_at,status,detail,request_id,fingerprint) VALUES(?,?, ?,?,?,'processing','訂單處理中',?,?)").bind(table.org_id,table.branch_id,tokenHash,table.table,now,requestId,fingerprint).run();
       if (!claim.meta?.changes) {
-        const existingClaim = await DB.prepare('SELECT order_id FROM qr_security_events WHERE request_id=? AND token_hash=?').bind(requestId, tokenHash).first();
+        const existingClaim = await DB.prepare('SELECT order_id FROM tenant_qr_security_events WHERE request_id=? AND token_hash=? AND branch_id=?').bind(requestId,tokenHash,table.branch_id).first();
         if (existingClaim?.order_id) {
-          const existing = await DB.prepare('SELECT id,t,data FROM orders WHERE id=?').bind(existingClaim.order_id).first();
+          const existing = await DB.prepare('SELECT id,t,data FROM orders WHERE id=? AND branch_id=?').bind(existingClaim.order_id,table.branch_id).first();
           if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
         }
         bad('訂單正在處理，請勿重複提交；如未見訂單，請通知店員', 409);
@@ -285,13 +273,12 @@ export async function onRequest(ctx) {
       const order=cleanOrder({table:table.table,items,svc:true,pay:'待付款',dd},{name:'QR客人',id:0});
       order.source='QR';
       const day=hkDay(now);
-      const n=(await DB.prepare('INSERT INTO counters(day,n) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n').bind(day).first()).n;
+      const n=(await DB.prepare('INSERT INTO branch_counters(org_id,branch_id,day,n) VALUES(?,?,?,1) ON CONFLICT(branch_id,day) DO UPDATE SET n=n+1 RETURNING n').bind(table.org_id,table.branch_id,day).first()).n;
       order.no=String(n).padStart(3,'0');
-      const r=await DB.prepare('INSERT INTO orders(day,t,u,data) VALUES(?,?,?,?) RETURNING id').bind(day,now,now,JSON.stringify(order)).first();
-      await DB.prepare("UPDATE qr_security_events SET status='accepted',detail=?,order_id=? WHERE request_id=?")
-        .bind(`訂單 #${order.no}`, r.id, requestId).run();
-      await DB.prepare('DELETE FROM qr_security_events WHERE created_at<?').bind(now - DAY).run();
-      await audit(DB,'QR客人','qr_order',`#${order.no} 枱${table.table}`);
+      const r=await DB.prepare('INSERT INTO orders(day,t,u,data,org_id,branch_id) VALUES(?,?,?,?,?,?) RETURNING id').bind(day,now,now,JSON.stringify(order),table.org_id,table.branch_id).first();
+      await DB.prepare("UPDATE tenant_qr_security_events SET status='accepted',detail=?,order_id=? WHERE request_id=? AND branch_id=?").bind(`訂單 #${order.no}`,r.id,requestId,table.branch_id).run();
+      await DB.prepare('DELETE FROM tenant_qr_security_events WHERE branch_id=? AND created_at<?').bind(table.branch_id,now-DAY).run();
+      await audit(DB,'QR客人','qr_order',`#${order.no} 枱${table.table}`,table.org_id,table.branch_id);
       return json({id:r.id,t:now,...order},201);
     }
 
