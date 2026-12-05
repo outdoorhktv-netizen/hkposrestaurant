@@ -72,7 +72,7 @@ async function currentStaff(request, env) {
   if(!b||(!s.is_owner&&b.org_id!==s.org_id))return null;
   return {...s,active_org_id:b.org_id,active_branch_id:b.id,branch_name:b.name,org_name:b.org_name,brand_name:b.brand_name};
 }
-const me=s=>({id:s.id,name:s.name,role:s.role,isOwner:!!s.is_owner,orgId:s.active_org_id,branchId:s.active_branch_id,orgName:s.org_name,brandName:s.brand_name,branchName:s.branch_name});
+const me=s=>({id:s.id,name:s.name,role:s.role,isOwner:!!s.is_owner,orgId:s.active_org_id||s.org_id,branchId:s.active_branch_id||s.branch_id,orgName:s.org_name||'',brandName:s.brand_name||'',branchName:s.branch_name||''});
 const audit=(db,who,action,detail,orgId=1,branchId=1)=>db.prepare('INSERT INTO audit(t,staff,action,detail,org_id,branch_id) VALUES(?,?,?,?,?,?)').bind(Date.now(),who,action,detail||'',orgId,branchId).run();
 const tenantGet=(db,branchId,key)=>db.prepare('SELECT v FROM tenant_kv WHERE branch_id=? AND k=?').bind(branchId,key).first();
 const tenantPut=(db,orgId,branchId,key,value,now,who)=>db.prepare('INSERT INTO tenant_kv(org_id,branch_id,k,v,u,who) VALUES(?,?,?,?,?,?) ON CONFLICT(branch_id,k) DO UPDATE SET org_id=excluded.org_id,v=excluded.v,u=excluded.u,who=excluded.who').bind(orgId,branchId,key,JSON.stringify(value),now,who).run();
@@ -159,11 +159,11 @@ export async function onRequest(ctx) {
         const fails = s.fails + 1;
         if (fails >= 5) await DB.prepare('UPDATE staff SET fails=0,locked_until=? WHERE id=?').bind(now + 5 * 60000, s.id).run();
         else await DB.prepare('UPDATE staff SET fails=? WHERE id=?').bind(fails, s.id).run();
-        await audit(DB, s.name, 'login_fail', '');
+        await audit(DB,s.name,'login_fail','',s.org_id,s.branch_id);
         bad(fails >= 5 ? '嘗試太多次,已鎖定 5 分鐘' : 'PIN 唔啱', 401);
       }
       await DB.prepare('UPDATE staff SET fails=0,locked_until=0 WHERE id=?').bind(s.id).run();
-      await audit(DB, s.name, 'login', s.role);
+      await audit(DB,s.name,'login',s.role,s.org_id,s.branch_id);
       return json({ me: me(s) }, 200, { 'set-cookie': cookieHeader(await makeToken(env,s,s.branch_id),SESSION_SECONDS) });
     }
     if (seg[0] === 'logout' && method === 'POST') {
@@ -318,7 +318,7 @@ export async function onRequest(ctx) {
         await DB.prepare('UPDATE branches SET active=? WHERE id=?').bind(body.active?1:0,b.id).run();await audit(DB,staff.name,'hq_branch_status','分店 '+b.id+(body.active?' 啟用':' 停用'),b.org_id,b.id);return json({ok:true});
       }
       if(seg[1]==='report'&&method==='GET'){
-        const from=String(url.searchParams.get('from')||''),to=String(url.searchParams.get('to')||'');if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(from)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(to))bad('日期格式唔啱');
+        const from=String(url.searchParams.get('from')||''),to=String(url.searchParams.get('to')||'');if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to))bad('日期格式唔啱');
         const rows=(await DB.prepare('SELECT o.branch_id,o.org_id,o.data,b.name AS branch_name,org.name AS org_name,org.brand_name FROM orders o JOIN branches b ON b.id=o.branch_id JOIN organizations org ON org.id=o.org_id WHERE o.day>=? AND o.day<=? ORDER BY o.t DESC LIMIT 30000').bind(from,to).all()).results;
         const map=new Map();for(const row of rows){let x=map.get(row.branch_id);if(!x){x={branchId:row.branch_id,orgId:row.org_id,restaurant:row.org_name,brand:row.brand_name,branch:row.branch_name,paidOrders:0,revenue:0,unpaidOrders:0,unpaidAmount:0,voidOrders:0};map.set(row.branch_id,x)}const o=JSON.parse(row.data);if(o.void){x.voidOrders++;continue}if(o.pay==='待付款'){x.unpaidOrders++;x.unpaidAmount+=Number(o.total)||0}else{x.paidOrders++;x.revenue+=Number(o.total)||0}}
         const list=[...map.values()].map(x=>({...x,revenue:Math.round(x.revenue*100)/100,unpaidAmount:Math.round(x.unpaidAmount*100)/100}));const totals=list.reduce((a,x)=>({paidOrders:a.paidOrders+x.paidOrders,revenue:Math.round((a.revenue+x.revenue)*100)/100,unpaidOrders:a.unpaidOrders+x.unpaidOrders,unpaidAmount:Math.round((a.unpaidAmount+x.unpaidAmount)*100)/100,voidOrders:a.voidOrders+x.voidOrders}),{paidOrders:0,revenue:0,unpaidOrders:0,unpaidAmount:0,voidOrders:0});return json({branches:list,totals});
@@ -472,7 +472,7 @@ export async function onRequest(ctx) {
     if(seg[0]==='qr-tables'){
       need(staff,'manager');
       if(!seg[1]&&method==='GET')return json({tables:(await DB.prepare('SELECT table_name AS "table",token,active,created_at AS createdAt FROM qr_tables WHERE branch_id=? ORDER BY id').bind(branchId).all()).results});
-      if(!seg[1]&&method==='POST'){const table=String(body.table||'').trim().slice(0,12);if(!/^[\\p{L}\\p{N}-]{1,12}$/u.test(table))bad('枱號只可使用中英文、數字或連字號（最多 12 字）');const count=(await DB.prepare('SELECT COUNT(*) AS n FROM qr_tables WHERE branch_id=?').bind(branchId).first()).n;if(count>=100)bad('最多可建立 100 張枱號 QR Code');const token=b64u(crypto.getRandomValues(new Uint8Array(24)).buffer);try{await DB.prepare('INSERT INTO qr_tables(org_id,branch_id,table_name,token,active,created_at) VALUES(?,?,?,?,1,?)').bind(orgId,branchId,table,token,now).run()}catch{bad('呢個枱號已經有 QR Code',409)}await branchAudit(staff.name,'qr_table_add',table);return json({table,token,active:true})}
+      if(!seg[1]&&method==='POST'){const table=String(body.table||'').trim().slice(0,12);if(!/^[\p{L}\p{N}-]{1,12}$/u.test(table))bad('枱號只可使用中英文、數字或連字號（最多 12 字）');const count=(await DB.prepare('SELECT COUNT(*) AS n FROM qr_tables WHERE branch_id=?').bind(branchId).first()).n;if(count>=100)bad('最多可建立 100 張枱號 QR Code');const token=b64u(crypto.getRandomValues(new Uint8Array(24)).buffer);try{await DB.prepare('INSERT INTO qr_tables(org_id,branch_id,table_name,token,active,created_at) VALUES(?,?,?,?,1,?)').bind(orgId,branchId,table,token,now).run()}catch{bad('呢個枱號已經有 QR Code',409)}await branchAudit(staff.name,'qr_table_add',table);return json({table,token,active:true})}
       if(seg[1]&&method==='PATCH'){const t=await DB.prepare('SELECT table_name FROM qr_tables WHERE token=? AND branch_id=?').bind(seg[1],branchId).first();if(!t)bad('搵唔到 QR Code',404);await DB.prepare('UPDATE qr_tables SET active=? WHERE token=? AND branch_id=?').bind(body.active?1:0,seg[1],branchId).run();await branchAudit(staff.name,'qr_table_edit',t.table_name+(body.active?' 啟用':' 停用'));return json({table:t.table_name,active:!!body.active})}
       if(seg[1]&&method==='DELETE'){const t=await DB.prepare('SELECT table_name FROM qr_tables WHERE token=? AND branch_id=?').bind(seg[1],branchId).first();if(!t)bad('搵唔到 QR Code',404);await DB.prepare('DELETE FROM qr_tables WHERE token=? AND branch_id=?').bind(seg[1],branchId).run();await branchAudit(staff.name,'qr_table_remove',t.table_name+' 移除 QR');return json({ok:true,table:t.table_name})}
     }
