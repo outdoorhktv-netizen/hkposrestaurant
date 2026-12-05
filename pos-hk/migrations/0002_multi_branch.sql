@@ -1,7 +1,5 @@
 -- HK POS Multi-Restaurant / Multi-Branch foundation.
 -- Existing live restaurant is migrated into organization 1 / branch 1.
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS organizations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -106,3 +104,20 @@ CREATE TABLE IF NOT EXISTS tenant_qr_security_events (
   order_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS tenant_qr_security_branch_time ON tenant_qr_security_events(branch_id,created_at);
+
+-- Preserve existing QR security warnings from the original single-branch table.
+CREATE TABLE IF NOT EXISTS qr_security_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT DEFAULT '',
+  request_id TEXT UNIQUE,
+  fingerprint TEXT,
+  order_id INTEGER
+);
+INSERT OR IGNORE INTO tenant_qr_security_events
+  (org_id,branch_id,token_hash,table_name,created_at,status,detail,request_id,fingerprint,order_id)
+SELECT 1,1,token_hash,table_name,created_at,status,detail,request_id,fingerprint,order_id
+FROM qr_security_events;
