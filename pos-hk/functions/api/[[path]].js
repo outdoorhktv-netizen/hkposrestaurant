@@ -295,8 +295,8 @@ export async function onRequest(ctx) {
     }
     if(seg[0]==='context'&&method==='POST'){
       if(!staff.is_owner)bad('只有總公司帳戶可以切換分店',403);
-      const bid=Number(body.branchId),target=await DB.prepare('SELECT id FROM branches WHERE id=? AND active=1').bind(bid).first();if(!target)bad('分店不存在或已停用',404);
-      return json({ok:true,me:me({...staff,active_branch_id:bid,active_org_id:(await DB.prepare('SELECT org_id FROM branches WHERE id=?').bind(bid).first()).org_id,branch_name:(await DB.prepare('SELECT name FROM branches WHERE id=?').bind(bid).first()).name})},200,{'set-cookie':cookieHeader(await makeToken(env,staff,bid),SESSION_SECONDS)});
+      const bid=Number(body.branchId),target=await DB.prepare('SELECT b.id,b.org_id,b.name AS branch_name,o.name AS org_name,o.brand_name FROM branches b JOIN organizations o ON o.id=b.org_id WHERE b.id=? AND b.active=1 AND o.active=1').bind(bid).first();if(!target)bad('分店不存在或已停用',404);
+      return json({ok:true,me:me({...staff,active_branch_id:bid,active_org_id:target.org_id,branch_name:target.branch_name,org_name:target.org_name,brand_name:target.brand_name})},200,{'set-cookie':cookieHeader(await makeToken(env,staff,bid),SESSION_SECONDS)});
     }
     if(seg[0]==='hq'&&staff.is_owner){
       if(seg[1]==='organizations'&&method==='GET')return json({organizations:(await DB.prepare('SELECT id,name,brand_name,active,created_at FROM organizations ORDER BY id').all()).results});
@@ -304,14 +304,14 @@ export async function onRequest(ctx) {
         const name=String(body.name||'').trim().slice(0,60),brand=String(body.brandName||'').trim().slice(0,60),branchName=String(body.branchName||'總店').trim().slice(0,60),code=String(body.code||'MAIN').trim().toUpperCase().slice(0,12);
         if(!name||!brand||!branchName||!/^[A-Z0-9-]{1,12}$/.test(code))bad('請填寫餐廳名稱、品牌名稱、首間分店及有效代碼');
         const org=await DB.prepare('INSERT INTO organizations(name,brand_name,created_at) VALUES(?,?,?) RETURNING id').bind(name,brand,now).first();
-        const br=await DB.prepare('INSERT INTO branches(org_id,name,code,created_at) VALUES(?,?,?,?) RETURNING id').bind(org.id,branchName,code,now).first();
+        let br;try{br=await DB.prepare('INSERT INTO branches(org_id,name,code,created_at) VALUES(?,?,?,?) RETURNING id').bind(org.id,branchName,code,now).first()}catch{await DB.prepare('DELETE FROM organizations WHERE id=?').bind(org.id).run();bad('首間分店代碼重複，請更改代碼',409)}
         await audit(DB,staff.name,'hq_org_add',name+' / '+branchName,org.id,br.id);return json({organization:{id:org.id,name,brand_name:brand},branch:{id:br.id,name:branchName,code}});
       }
       if(seg[1]==='branches'&&method==='GET')return json({branches:(await DB.prepare('SELECT b.id,b.org_id,b.name,b.code,b.active,o.name AS org_name,o.brand_name FROM branches b JOIN organizations o ON o.id=b.org_id ORDER BY o.name,b.name').all()).results});
       if(seg[1]==='branches'&&method==='POST'){
         const org=await DB.prepare('SELECT id FROM organizations WHERE id=? AND active=1').bind(Number(body.orgId)).first(),name=String(body.name||'').trim().slice(0,60),code=String(body.code||'').trim().toUpperCase().slice(0,12);
         if(!org||!name||!/^[A-Z0-9-]{1,12}$/.test(code))bad('分店資料不正確');
-        const br=await DB.prepare('INSERT INTO branches(org_id,name,code,created_at) VALUES(?,?,?,?) RETURNING id').bind(org.id,name,code,now).first();await audit(DB,staff.name,'hq_branch_add',name,org.id,br.id);return json({id:br.id,orgId:org.id,name,code});
+        let br;try{br=await DB.prepare('INSERT INTO branches(org_id,name,code,created_at) VALUES(?,?,?,?) RETURNING id').bind(org.id,name,code,now).first()}catch{bad('分店代碼重複，請更改代碼',409)}await audit(DB,staff.name,'hq_branch_add',name,org.id,br.id);return json({id:br.id,orgId:org.id,name,code});
       }
       if(seg[1]==='branches'&&seg[2]&&method==='PATCH'){
         const b=await DB.prepare('SELECT id,org_id FROM branches WHERE id=?').bind(Number(seg[2])).first();if(!b)bad('搵唔到分店',404);
