@@ -272,14 +272,24 @@ export async function onRequest(ctx) {
         await audit(DB,'QR安全防護','qr_rate_limited',`枱${table.table} 下單頻率超出限制`);
         bad('這張枱下單太頻密，請稍等一會或通知店員。', 429);
       }
+      const claim = await DB.prepare("INSERT OR IGNORE INTO qr_security_events(token_hash,table_name,created_at,status,detail,request_id,fingerprint) VALUES(?,?,?,'processing','訂單處理中',?,?)")
+        .bind(tokenHash, table.table, now, requestId, fingerprint).run();
+      if (!claim.meta?.changes) {
+        const existingClaim = await DB.prepare('SELECT order_id FROM qr_security_events WHERE request_id=?').bind(requestId).first();
+        if (existingClaim?.order_id) {
+          const existing = await DB.prepare('SELECT id,t,data FROM orders WHERE id=?').bind(existingClaim.order_id).first();
+          if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
+        }
+        bad('訂單正在處理，請勿重複提交；如未見訂單，請通知店員', 409);
+      }
       const order=cleanOrder({table:table.table,items,svc:true,pay:'待付款',dd},{name:'QR客人',id:0});
       order.source='QR';
       const day=hkDay(now);
       const n=(await DB.prepare('INSERT INTO counters(day,n) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n').bind(day).first()).n;
       order.no=String(n).padStart(3,'0');
       const r=await DB.prepare('INSERT INTO orders(day,t,u,data) VALUES(?,?,?,?) RETURNING id').bind(day,now,now,JSON.stringify(order)).first();
-      await DB.prepare("INSERT INTO qr_security_events(token_hash,table_name,created_at,status,detail,request_id,fingerprint,order_id) VALUES(?,?,?,'accepted',?,?,?,?)")
-        .bind(tokenHash, table.table, now, `訂單 #${order.no}`, requestId, fingerprint, r.id).run();
+      await DB.prepare("UPDATE qr_security_events SET status='accepted',detail=?,order_id=? WHERE request_id=?")
+        .bind(`訂單 #${order.no}`, r.id, requestId).run();
       await DB.prepare('DELETE FROM qr_security_events WHERE created_at<?').bind(now - DAY).run();
       await audit(DB,'QR客人','qr_order',`#${order.no} 枱${table.table}`);
       return json({id:r.id,t:now,...order},201);
