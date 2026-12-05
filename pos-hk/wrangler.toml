@@ -5,5 +5,5 @@ pages_build_output_dir = "public"
 [[d1_databases]]
 binding = "DB"
 database_name = "hk-pos"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "283b2d7e-67da-46fe-ab10-192b0335f15a"
 migrations_dir = "migrations"
