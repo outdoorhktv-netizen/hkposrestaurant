@@ -133,7 +133,8 @@ export async function onRequest(ctx) {
       if (o && new URL(o).host !== url.host) bad('Origin 唔啱', 403);
     }
     const seg = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
-    const body = method === 'GET' || method === 'HEAD' ? {} : await request.json().catch(() => ({}));
+    const isMenuImageUpload = seg[0] === 'menu-images' && method === 'POST';
+    const body = method === 'GET' || method === 'HEAD' || isMenuImageUpload ? {} : await request.json().catch(() => ({}));
     const DB = env.DB;
     const now = Date.now();
 
@@ -172,6 +173,15 @@ export async function onRequest(ctx) {
     }
     if (seg[0] === 'logout' && method === 'POST') {
       return json({ ok: true }, 200, { 'set-cookie': cookieHeader('', 0) });
+    }
+
+    // Public menu image delivery from Cloudflare R2
+    if (seg[0] === 'public' && seg[1] === 'images' && seg.length === 3 && method === 'GET') {
+      if (!env.IMAGES) bad('伺服器未設定 R2 圖片儲存(IMAGES)', 500);
+      if (!/^[a-f0-9-]{36}\.(jpg|png|webp)$/.test(seg[2])) bad('圖片不存在', 404);
+      const object = await env.IMAGES.get('menu/' + seg[2]);
+      if (!object) bad('圖片不存在', 404);
+      return new Response(object.body, { headers: { 'content-type': object.httpMetadata?.contentType || 'application/octet-stream', 'cache-control': 'public, max-age=86400', 'etag': object.httpEtag || '' } });
     }
 
     // ----- public QR ordering (no staff session; table is authenticated by an unguessable token) -----
@@ -237,6 +247,22 @@ export async function onRequest(ctx) {
     // ----- everything below needs a session -----
     const staff = await currentStaff(request, env);
     if (!staff) bad('請先登入', 401);
+
+    // Manager-only menu photo upload (JPEG / PNG / WebP, max 5 MB)
+    if (seg[0] === 'menu-images' && method === 'POST') {
+      need(staff, 'manager');
+      if (!env.IMAGES) bad('伺服器未設定 R2 圖片儲存(IMAGES)', 500);
+      const form = await request.formData();
+      const file = form.get('file');
+      if (!file || typeof file.stream !== 'function') bad('請選擇圖片');
+      if (file.size < 1 || file.size > 5 * 1024 * 1024) bad('圖片大小不可超過 5 MB');
+      const ext = ({ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' })[file.type];
+      if (!ext) bad('只支援 JPG、PNG 或 WebP 圖片');
+      const key = crypto.randomUUID() + '.' + ext;
+      await env.IMAGES.put('menu/' + key, file.stream(), { httpMetadata: { contentType: file.type, cacheControl: 'public, max-age=31536000, immutable' } });
+      await audit(DB, staff.name, 'menu_image_upload', key);
+      return json({ ok: true, url: '/api/public/images/' + key });
+    }
 
     // sync (polling)
     if (seg[0] === 'sync' && method === 'GET') {
