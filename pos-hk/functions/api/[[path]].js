@@ -1,0 +1,359 @@
+// Cloudflare Pages Function — all /api/* routes.
+// Bindings needed: DB (D1) and SESSION_SECRET (secret/environment variable).
+
+const ROLES = ['manager', 'cashier', 'kitchen'];
+const PAYS = ['現金', '八達通', 'FPS', 'PayMe', '支付寶HK', '微信支付HK', '信用卡'];
+const REASONS = ['客人取消', '落錯單', '食物有問題', '其他'];
+const CFG = { menu: ['manager'], stock: ['manager'], cash: ['manager', 'cashier'] };
+const CFG_READ = { manager: ['menu', 'stock', 'cash'], cashier: ['menu', 'stock', 'cash'], kitchen: [] };
+const SESSION_SECONDS = 12 * 3600;
+const DAY = 86400000;
+
+const enc = new TextEncoder();
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const unhex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
+const hkDay = (t) => new Date(t + 8 * 3600e3).toISOString().slice(0, 10);
+const rnd = (x) => Math.round(x * 100) / 100;
+
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const bad = (m, s = 400) => { throw new HttpError(s, m); };
+
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
+
+// ---------- crypto ----------
+async function hashPin(pin, saltHex) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(saltHex), iterations: 100000 }, key, 256);
+  return hex(bits);
+}
+const newSalt = () => hex(crypto.getRandomValues(new Uint8Array(16)));
+function safeEq(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+async function hmacKey(secret) {
+  return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+async function makeToken(env, staff) {
+  const payload = b64u(enc.encode(JSON.stringify({ sid: staff.id, v: staff.salt.slice(0, 8), exp: Math.floor(Date.now() / 1000) + SESSION_SECONDS })));
+  const sig = await crypto.subtle.sign('HMAC', await hmacKey(env.SESSION_SECRET), enc.encode(payload));
+  return payload + '.' + b64u(sig);
+}
+async function readToken(env, token) {
+  const [payload, sig] = (token || '').split('.');
+  if (!payload || !sig) return null;
+  try {
+    const ok = await crypto.subtle.verify('HMAC', await hmacKey(env.SESSION_SECRET), unb64u(sig), enc.encode(payload));
+    if (!ok) return null;
+    const p = JSON.parse(new TextDecoder().decode(unb64u(payload)));
+    return p.exp > Date.now() / 1000 ? p : null;
+  } catch { return null; }
+}
+const cookieHeader = (token, maxAge) =>
+  `pos_s=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${maxAge}`;
+
+// ---------- helpers ----------
+async function currentStaff(request, env) {
+  const m = /(?:^|;\s*)pos_s=([^;]+)/.exec(request.headers.get('cookie') || '');
+  const p = await readToken(env, m && m[1]);
+  if (!p) return null;
+  const s = await env.DB.prepare('SELECT id,name,role,salt FROM staff WHERE id=? AND active=1').bind(p.sid).first();
+  if (!s || s.salt.slice(0, 8) !== p.v) return null; // PIN reset or deactivated => session ends
+  return s;
+}
+const me = (s) => ({ id: s.id, name: s.name, role: s.role });
+const audit = (db, who, action, detail) =>
+  db.prepare('INSERT INTO audit(t,staff,action,detail) VALUES(?,?,?,?)').bind(Date.now(), who, action, detail || '').run();
+const need = (s, ...roles) => { if (!s) bad('請先登入', 401); if (!roles.includes(s.role)) bad('冇權限做呢個操作', 403); };
+const validPin = (p) => typeof p === 'string' && /^\d{4,8}$/.test(p);
+const validName = (n) => typeof n === 'string' && n.trim().length >= 1 && n.trim().length <= 20 && !/[<>&"'`]/.test(n);
+
+function cleanOrder(b, staff) {
+  if (!b || !Array.isArray(b.items) || b.items.length < 1 || b.items.length > 60) bad('訂單冇餐點');
+  const items = b.items.map((i) => {
+    const q = Number(i.q), p = Number(i.p);
+    if (typeof i.n !== 'string' || i.n.length > 40 || !Number.isInteger(q) || q < 1 || q > 99 || !Number.isFinite(p) || p < 0 || p > 100000) bad('餐點資料有問題');
+    return {
+      id: Number(i.id) || 0, n: i.n, p: rnd(p), q,
+      notes: (Array.isArray(i.notes) ? i.notes : []).slice(0, 8).map(String).map((x) => x.slice(0, 20)),
+      ch: (Array.isArray(i.ch) ? i.ch : []).slice(0, 12).map((c) => ({ n: String(c.n).slice(0, 40), p: rnd(Number(c.p) || 0) })),
+    };
+  });
+  const table = String(b.table || '').slice(0, 8);
+  if (!table) bad('冇枱號');
+  if (!PAYS.includes(b.pay)) bad('付款方式唔啱');
+  const sub = rnd(items.reduce((s, i) => s + i.p * i.q, 0));
+  const sv = b.svc && table !== '外賣' ? Math.round(sub) / 10 : 0; // 10% service charge, same rule as the client
+  const total = rnd(sub + sv);
+  let cash = null;
+  if (b.pay === '現金' && b.cash != null) {
+    cash = Number(b.cash);
+    if (!Number.isFinite(cash) || cash < total) cash = null;
+  }
+  const dd = (Array.isArray(b.dd) ? b.dd : []).slice(0, 60)
+    .map((r) => ({ n: String(r.n).slice(0, 40), a: Number(r.a) }))
+    .filter((r) => Number.isFinite(r.a));
+  return { table, items, sub, sv, total, pay: b.pay, cash, dd, done: false, by: staff.name, byId: staff.id };
+}
+
+const stripForKitchen = (o) => ({
+  id: o.id, no: o.no, t: o.t, table: o.table, done: !!o.done, void: !!o.void,
+  items: o.items.map((i) => ({ n: i.n, q: i.q, notes: i.notes || [], ch: (i.ch || []).map((c) => ({ n: c.n })) })),
+});
+const rowToOrder = (r) => ({ id: r.id, t: r.t, ...JSON.parse(r.data) });
+
+async function ensureBackup(env, now) {
+  const day = hkDay(now);
+  const have = await env.DB.prepare('SELECT 1 AS x FROM backups WHERE day=?').bind(day).first();
+  if (have) return;
+  const rows = (await env.DB.prepare('SELECT k,v FROM kv').all()).results;
+  const snap = {}; rows.forEach((r) => { snap[r.k] = JSON.parse(r.v); });
+  await env.DB.prepare('INSERT OR IGNORE INTO backups(day,data,t) VALUES(?,?,?)').bind(day, JSON.stringify(snap), now).run();
+  await env.DB.prepare('DELETE FROM backups WHERE day NOT IN (SELECT day FROM backups ORDER BY day DESC LIMIT 30)').run();
+}
+
+// ---------- main handler ----------
+export async function onRequest(ctx) {
+  const { request, env } = ctx;
+  try {
+    if (!env.DB) bad('伺服器未設定 D1 資料庫(DB)', 500);
+    if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 16) bad('伺服器未設定 SESSION_SECRET(至少 16 字元)', 500);
+    const url = new URL(request.url);
+    const method = request.method;
+    if (method !== 'GET') {
+      const o = request.headers.get('origin');
+      if (o && new URL(o).host !== url.host) bad('Origin 唔啱', 403);
+    }
+    const seg = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
+    const body = method === 'GET' || method === 'HEAD' ? {} : await request.json().catch(() => ({}));
+    const DB = env.DB;
+    const now = Date.now();
+
+    // ----- public: me / setup / login / logout -----
+    if (seg[0] === 'me' && method === 'GET') {
+      const s = await currentStaff(request, env);
+      if (s) return json({ me: me(s) });
+      const n = (await DB.prepare('SELECT COUNT(*) AS n FROM staff').first()).n;
+      const staff = n ? (await DB.prepare('SELECT id,name FROM staff WHERE active=1 ORDER BY name').all()).results : [];
+      return json({ me: null, setup: n === 0, staff });
+    }
+    if (seg[0] === 'setup' && method === 'POST') {
+      const n = (await DB.prepare('SELECT COUNT(*) AS n FROM staff').first()).n;
+      if (n > 0) bad('已經設定過', 403);
+      if (!validName(body.name) || !validPin(body.pin)) bad('名稱要 1–20 字,PIN 要 4–8 位數字');
+      const salt = newSalt();
+      const r = await DB.prepare('INSERT INTO staff(name,role,pin_hash,salt,created_at) VALUES(?,?,?,?,?) RETURNING id,name,role,salt')
+        .bind(body.name.trim(), 'manager', await hashPin(body.pin, salt), salt, now).first();
+      await audit(DB, r.name, 'setup', '建立第一個店長帳戶');
+      return json({ me: me(r) }, 200, { 'set-cookie': cookieHeader(await makeToken(env, r), SESSION_SECONDS) });
+    }
+    if (seg[0] === 'login' && method === 'POST') {
+      const s = await DB.prepare('SELECT * FROM staff WHERE id=? AND active=1').bind(Number(body.id)).first();
+      if (!s || !validPin(body.pin)) bad('PIN 唔啱', 401);
+      if (s.locked_until > now) bad(`嘗試太多次,請 ${Math.ceil((s.locked_until - now) / 60000)} 分鐘後再試`, 429);
+      if (!safeEq(await hashPin(body.pin, s.salt), s.pin_hash)) {
+        const fails = s.fails + 1;
+        if (fails >= 5) await DB.prepare('UPDATE staff SET fails=0,locked_until=? WHERE id=?').bind(now + 5 * 60000, s.id).run();
+        else await DB.prepare('UPDATE staff SET fails=? WHERE id=?').bind(fails, s.id).run();
+        await audit(DB, s.name, 'login_fail', '');
+        bad(fails >= 5 ? '嘗試太多次,已鎖定 5 分鐘' : 'PIN 唔啱', 401);
+      }
+      await DB.prepare('UPDATE staff SET fails=0,locked_until=0 WHERE id=?').bind(s.id).run();
+      await audit(DB, s.name, 'login', s.role);
+      return json({ me: me(s) }, 200, { 'set-cookie': cookieHeader(await makeToken(env, s), SESSION_SECONDS) });
+    }
+    if (seg[0] === 'logout' && method === 'POST') {
+      return json({ ok: true }, 200, { 'set-cookie': cookieHeader('', 0) });
+    }
+
+    // ----- everything below needs a session -----
+    const staff = await currentStaff(request, env);
+    if (!staff) bad('請先登入', 401);
+
+    // sync (polling)
+    if (seg[0] === 'sync' && method === 'GET') {
+      const since = Number(url.searchParams.get('since')) || 0;
+      const cfg = {};
+      const keys = CFG_READ[staff.role];
+      if (keys.length) {
+        const rows = (await DB.prepare(`SELECT k,v,u FROM kv WHERE u>? AND k IN (${keys.map(() => '?').join(',')})`).bind(since, ...keys).all()).results;
+        rows.forEach((r) => { cfg[r.k] = JSON.parse(r.v); });
+      }
+      let rows;
+      if (since === 0) {
+        let from;
+        if (staff.role === 'kitchen') from = hkDay(now - DAY);
+        else if (staff.role === 'manager') from = hkDay(now - 62 * DAY);
+        else {
+          let base = now - 2 * DAY;
+          const st = await DB.prepare("SELECT v FROM kv WHERE k='stock'").first();
+          if (st) {
+            const bts = (JSON.parse(st.v).stk || []).map((x) => x.bt).filter((x) => x > 0);
+            if (bts.length) base = Math.min(base, ...bts);
+          }
+          from = hkDay(Math.max(base, now - 62 * DAY));
+        }
+        rows = (await DB.prepare('SELECT id,t,data FROM orders WHERE day>=? ORDER BY t').bind(from).all()).results;
+      } else {
+        rows = (await DB.prepare('SELECT id,t,data FROM orders WHERE u>? ORDER BY t LIMIT 2000').bind(since).all()).results;
+      }
+      let orders = rows.map(rowToOrder);
+      if (staff.role === 'kitchen') orders = orders.map(stripForKitchen);
+      ctx.waitUntil(ensureBackup(env, now).catch(() => {}));
+      return json({ now, orders, cfg });
+    }
+
+    // orders
+    if (seg[0] === 'orders') {
+      if (!seg[1] && method === 'POST') {
+        need(staff, 'manager', 'cashier');
+        const o = cleanOrder(body, staff);
+        const day = hkDay(now);
+        const n = (await DB.prepare('INSERT INTO counters(day,n) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n').bind(day).first()).n;
+        o.no = String(n).padStart(3, '0');
+        const r = await DB.prepare('INSERT INTO orders(day,t,u,data) VALUES(?,?,?,?) RETURNING id').bind(day, now, now, JSON.stringify(o)).first();
+        return json({ id: r.id, t: now, ...o });
+      }
+      if (!seg[1] && method === 'GET') {
+        need(staff, 'manager');
+        const f = url.searchParams.get('from'), t = url.searchParams.get('to');
+        const re = /^\d{4}-\d\d-\d\d$/;
+        if (!re.test(f || '') || !re.test(t || '')) bad('日期格式唔啱');
+        const rows = (await DB.prepare('SELECT id,t,data FROM orders WHERE day>=? AND day<=? ORDER BY t LIMIT 20000').bind(f, t).all()).results;
+        return json({ orders: rows.map(rowToOrder) });
+      }
+      const id = Number(seg[1]);
+      if (id && seg[2] === 'done' && method === 'POST') {
+        const done = !!body.done;
+        const r = await DB.prepare("UPDATE orders SET data=json_set(data,'$.done',json(?),'$.doneBy',?),u=? WHERE id=? RETURNING id")
+          .bind(done ? 'true' : 'false', staff.name, now, id).first();
+        if (!r) bad('搵唔到訂單', 404);
+        return json({ done });
+      }
+      if (id && seg[2] === 'void' && method === 'POST') {
+        need(staff, 'manager', 'cashier');
+        if (!REASONS.includes(body.reason)) bad('請揀原因');
+        let approver = staff;
+        if (staff.role !== 'manager') {
+          // cashier needs a manager PIN (supervisor override)
+          if (!validPin(body.pin)) bad('需要店長 PIN');
+          const recent = (await DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE action='void_pin_fail' AND staff=? AND t>?").bind(staff.name, now - 10 * 60000).first()).n;
+          if (recent >= 5) bad('PIN 錯誤太多次,請 10 分鐘後再試', 429);
+          const mgrs = (await DB.prepare("SELECT id,name,salt,pin_hash FROM staff WHERE role='manager' AND active=1").all()).results;
+          approver = null;
+          for (const m of mgrs) if (safeEq(await hashPin(body.pin, m.salt), m.pin_hash)) { approver = m; break; }
+          if (!approver) { await audit(DB, staff.name, 'void_pin_fail', ''); bad('店長 PIN 唔啱', 403); }
+        }
+        const row = await DB.prepare('SELECT data FROM orders WHERE id=?').bind(id).first();
+        if (!row) bad('搵唔到訂單', 404);
+        const o = JSON.parse(row.data);
+        if (o.void) bad('呢張單已經作廢');
+        const patch = { void: true, vt: now, vr: body.reason, vs: !!body.restock, voidBy: staff.name, approvedBy: approver.name };
+        await DB.prepare('UPDATE orders SET data=json_patch(data,?),u=? WHERE id=?').bind(JSON.stringify(patch), now, id).run();
+        await audit(DB, staff.name, 'void', `#${o.no} $${o.total} ${body.reason}${body.restock ? ' 退庫存' : ''} 批准:${approver.name}`);
+        return json(patch);
+      }
+    }
+
+    // config documents (menu / stock / cash)
+    if (seg[0] === 'cfg' && seg[1] && method === 'PUT') {
+      const k = seg[1];
+      if (!CFG[k]) bad('未知設定', 404);
+      need(staff, ...CFG[k]);
+      const ok =
+        (k === 'menu' && Array.isArray(body.menu) && Array.isArray(body.cats) && Array.isArray(body.notes)) ||
+        (k === 'stock' && Array.isArray(body.stk)) ||
+        (k === 'cash' && Array.isArray(body.hist));
+      if (!ok) bad('資料格式唔啱');
+      if (k === 'cash' && body.hist.length > 400) body.hist = body.hist.slice(0, 400);
+      const text = JSON.stringify(body);
+      if (text.length > 900000) bad('資料太大', 413);
+      await DB.prepare('INSERT INTO kv(k,v,u,who) VALUES(?,?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who').bind(k, text, now, staff.name).run();
+      if (k !== 'cash') await audit(DB, staff.name, 'cfg_' + k, '更新');
+      return json({ ok: true });
+    }
+
+    // ----- manager only -----
+    if (seg[0] === 'staff') {
+      need(staff, 'manager');
+      if (!seg[1] && method === 'GET')
+        return json({ staff: (await DB.prepare('SELECT id,name,role,active,created_at FROM staff ORDER BY active DESC,role,name').all()).results });
+      if (!seg[1] && method === 'POST') {
+        if (!validName(body.name) || !validPin(body.pin) || !ROLES.includes(body.role)) bad('名稱 1–20 字、PIN 4–8 位數字、角色要揀');
+        const salt = newSalt();
+        try {
+          await DB.prepare('INSERT INTO staff(name,role,pin_hash,salt,created_at) VALUES(?,?,?,?,?)')
+            .bind(body.name.trim(), body.role, await hashPin(body.pin, salt), salt, now).run();
+        } catch { bad('已經有同名員工', 409); }
+        await audit(DB, staff.name, 'staff_add', `${body.name.trim()} (${body.role})`);
+        return json({ ok: true });
+      }
+      const id = Number(seg[1]);
+      if (id && method === 'PATCH') {
+        const t = await DB.prepare('SELECT * FROM staff WHERE id=?').bind(id).first();
+        if (!t) bad('搵唔到員工', 404);
+        const newRole = body.role ?? t.role, newActive = body.active ?? !!t.active;
+        if (!ROLES.includes(newRole)) bad('角色唔啱');
+        if (id === staff.id && (newRole !== 'manager' || !newActive)) bad('唔可以降低或停用自己');
+        if (t.role === 'manager' && t.active && (newRole !== 'manager' || !newActive)) {
+          const others = (await DB.prepare("SELECT COUNT(*) AS n FROM staff WHERE role='manager' AND active=1 AND id<>?").bind(id).first()).n;
+          if (!others) bad('至少要保留一個店長');
+        }
+        const name = body.name != null ? body.name : t.name;
+        if (!validName(name)) bad('名稱唔啱');
+        let salt = t.salt, hash = t.pin_hash;
+        if (body.pin != null) {
+          if (!validPin(body.pin)) bad('PIN 要 4–8 位數字');
+          salt = newSalt(); hash = await hashPin(body.pin, salt);
+        }
+        try {
+          await DB.prepare('UPDATE staff SET name=?,role=?,active=?,pin_hash=?,salt=?,fails=0,locked_until=0 WHERE id=?')
+            .bind(name.trim(), newRole, newActive ? 1 : 0, hash, salt, id).run();
+        } catch { bad('已經有同名員工', 409); }
+        await audit(DB, staff.name, 'staff_edit', `${t.name}${body.pin != null ? ' 重設PIN' : ''}${body.role ? ' 角色→' + newRole : ''}${body.active != null ? (newActive ? ' 啟用' : ' 停用') : ''}`);
+        return json({ ok: true });
+      }
+    }
+    if (seg[0] === 'audit' && method === 'GET') {
+      need(staff, 'manager');
+      return json({ audit: (await DB.prepare('SELECT t,staff,action,detail FROM audit ORDER BY id DESC LIMIT 100').all()).results });
+    }
+    if (seg[0] === 'backups') {
+      need(staff, 'manager');
+      if (!seg[1] && method === 'GET')
+        return json({ backups: (await DB.prepare('SELECT day,t FROM backups ORDER BY day DESC').all()).results });
+      if (seg[1] === 'restore' && method === 'POST') {
+        const b = await DB.prepare('SELECT data FROM backups WHERE day=?').bind(String(body.day)).first();
+        if (!b) bad('搵唔到備份', 404);
+        const snap = JSON.parse(b.data);
+        for (const k of Object.keys(snap)) {
+          if (!CFG[k]) continue;
+          await DB.prepare('INSERT INTO kv(k,v,u,who) VALUES(?,?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who')
+            .bind(k, JSON.stringify(snap[k]), now, staff.name).run();
+        }
+        await audit(DB, staff.name, 'restore', body.day);
+        return json({ ok: true });
+      }
+    }
+    if (seg[0] === 'backup.json' && method === 'GET') {
+      need(staff, 'manager');
+      const kv = (await DB.prepare('SELECT k,v FROM kv').all()).results;
+      const cfg = {}; kv.forEach((r) => { cfg[r.k] = JSON.parse(r.v); });
+      const orders = (await DB.prepare('SELECT id,t,data FROM orders ORDER BY t').all()).results.map(rowToOrder);
+      return json({ v: 2, exportedAt: now, cfg, orders });
+    }
+
+    bad('搵唔到呢個 API', 404);
+  } catch (e) {
+    if (e instanceof HttpError) return json({ error: e.message }, e.status);
+    console.error(e);
+    return json({ error: '伺服器錯誤' }, 500);
+  }
+}
