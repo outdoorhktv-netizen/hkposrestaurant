@@ -117,7 +117,7 @@ const onSch=m=>{const s=m.sch;if(!s||!s.f||!s.t)return true;const d=new Date(),n
 setInterval(()=>{if(ME&&(S.tab==='pos'||S.tab==='kds')&&!S.pay&&!S.pick&&!S.rcpt&&!S.vo&&!S.ed)render()},30000);
 S.sy='';S.sm='';S.late=0;
 try{S.tab=LS.getItem('hkpos.tab')||'pos'}catch(e){}
-if(!['pos','orders','report','menu','stock','cash','kds','staff','set'].includes(S.tab))S.tab='pos';
+if(!['pos','orders','report','menu','qr','stock','cash','kds','staff','set'].includes(S.tab))S.tab='pos';
 let ME=null,SETUP=false,SU=[],CUR=0,STAFF=[],AUD=[],BKL=[],TM=0;
 let kitchenPrintWindow=null,kitchenPrintEnabled=false,kitchenPrintStatus='未啟用';
 const KITCHEN_PRINT_KEY='hkpos.kitchenPrintedOrders';
