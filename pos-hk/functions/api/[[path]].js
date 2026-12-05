@@ -184,7 +184,8 @@ export async function onRequest(ctx) {
       const menuRow = await DB.prepare("SELECT v FROM kv WHERE k='menu'").first();
       if (!menuRow) bad('餐牌尚未設定', 503);
       const cfg = JSON.parse(menuRow.v);
-      return json({ table: table.table, menu: cfg.menu || [], cats: cfg.cats || [], notes: cfg.notes || [], serviceRate: 10 });
+      const menu = (cfg.menu || []).map((m) => { const { rec, ...item } = m; return { ...item, opts: (m.opts || []).map((g) => ({ ...g, ch: (g.ch || []).map((c) => { const { rec, ...choice } = c; return choice; }) })) }; });
+      return json({ table: table.table, menu, cats: cfg.cats || [], notes: cfg.notes || [], serviceRate: 10 });
     }
     if (seg[0] === 'public' && seg[1] === 'orders' && method === 'POST') {
       const token = String(body.token || '');
@@ -202,6 +203,7 @@ export async function onRequest(ctx) {
         const m = menu.find((x) => String(x.id) === String(raw.id));
         const q = Number(raw.q);
         if (!m || m.off || !Number.isInteger(q) || q < 1 || q > 20) bad('餐點已停售或數量不正確');
+        if (m.sch && m.sch.f && m.sch.t) { const hk = new Date(now + 8 * 3600e3), minute = hk.getUTCHours()*60 + hk.getUTCMinutes(), day = hk.getUTCDay(), mins = (v) => { const [h,mm]=v.split(':').map(Number); return h*60+mm; }, from=mins(m.sch.f), to=mins(m.sch.t); if ((m.sch.d||[]).length && !m.sch.d.includes(day)) bad('此餐點目前不在供應日'); if (from<=to ? (minute<from||minute>=to) : (minute<from&&minute>=to)) bad('此餐點目前不在供應時段'); }
         const choices = Array.isArray(raw.choices) ? raw.choices : [];
         const selected = [];
         for (let gi=0; gi<(m.opts||[]).length; gi++) {
@@ -346,6 +348,7 @@ export async function onRequest(ctx) {
       if (!seg[1] && method === 'POST') {
         const table = String(body.table || '').trim().slice(0,12);
         if (!/^[\p{L}\p{N}-]{1,12}$/u.test(table)) bad('枱號只可使用中英文、數字或連字號（最多 12 字）');
+        if (tables.length >= 100) bad('最多可建立 100 張枱號 QR Code');
         if (tables.some((x) => x.table === table)) bad('呢個枱號已經有 QR Code');
         const token = b64u(crypto.getRandomValues(new Uint8Array(24)).buffer);
         tables.push({ table, token, active: true, createdAt: now });
