@@ -117,6 +117,10 @@ S.sy='';S.sm='';S.late=0;
 try{S.tab=LS.getItem('hkpos.tab')||'pos'}catch(e){}
 if(!['pos','orders','report','menu','stock','cash','kds','staff','set'].includes(S.tab))S.tab='pos';
 let ME=null,SETUP=false,SU=[],CUR=0,STAFF=[],AUD=[],BKL=[],TM=0;
+let kitchenPrintWindow=null,kitchenPrintEnabled=false,kitchenPrintStatus='未啟用';
+const KITCHEN_PRINT_KEY='hkpos.kitchenPrintedOrders';
+const kitchenPrintedSet=()=>{try{return new Set(JSON.parse(localStorage.getItem(KITCHEN_PRINT_KEY)||'[]'))}catch(e){return new Set()}};
+const saveKitchenPrinted=set=>{try{localStorage.setItem(KITCHEN_PRINT_KEY,JSON.stringify([...set].slice(-1000)))}catch(e){}};
 const TABS={manager:['pos','orders','report','menu','stock','cash','kds','staff','set'],cashier:['pos','orders','cash'],kitchen:['kds']};
 const TN={pos:'落單',orders:'訂單',report:'報表',menu:'菜單',stock:'庫存',cash:'收銀',kds:'廚房',staff:'員工',set:'設定'};
 const RN={manager:'店長',cashier:'收銀員',kitchen:'廚房'};
@@ -137,8 +141,12 @@ const loadBk=async()=>{try{BKL=(await api('GET','/backups')).backups}catch(e){}}
 const loadRange=async(f,t)=>{const j=await api('GET','/orders?from='+f+'&to='+t);const m=new Map(S.orders.map(o=>[o.id,o]));j.orders.forEach(o=>m.set(o.id,o));S.orders=[...m.values()].sort((a,b)=>a.t-b.t)};
 const seedRoll=c=>{if(!c.menu)saveM();if(!c.stock)saveS();if(!c.cash)saveC();derive();STKB=STK.map(x=>({n:x.n,u:x.u,q:x.q,min:x.min,bt:Date.now()}));saveS()};
 const poll=async()=>{if(!ME)return;
-try{const j=await api('GET','/sync?since='+CUR),first=!CUR;CUR=Math.max(1,j.now-3000);
+try{const j=await api('GET','/sync?since='+CUR),first=!CUR;
+const existing=new Set(S.orders.map(o=>String(o.id)));
+CUR=Math.max(1,j.now-3000);
+const incoming=j.orders.filter(o=>!existing.has(String(o.id))&&!o.void);
 const m=new Map(S.orders.map(o=>[o.id,o]));j.orders.forEach(o=>m.set(o.id,o));S.orders=[...m.values()].sort((a,b)=>a.t-b.t);
+if(!first&&ME.role==='kitchen'&&kitchenPrintEnabled&&kitchenPrintWindow&&!kitchenPrintWindow.closed){incoming.forEach(o=>printKitchenTicket(o,false))}
 const c=j.cfg||{};if(c.menu){MENU=c.menu.menu;CATS=c.menu.cats;NOTES=c.menu.notes}if(c.stock){STKB=c.stock.stk;AUTO=!!c.stock.auto}if(c.cash)C={cur:c.cash.cur||null,hist:c.cash.hist||[]};
 if(first&&ME.role==='manager')seedRoll(c);
 if(S.sy.startsWith('⚠'))S.sy='';
@@ -161,7 +169,8 @@ function staffPg(){return `<div class="card" style="margin-bottom:10px"><b>員�
 <div class="card"><b>操作紀錄</b>${AUD.slice(0,40).map(a=>`<div class="sum" style="font-size:13px"><span>${new Date(a.t).toLocaleString('zh-HK',{hour12:false,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} ${esc(a.staff)} ${AL[a.action]||esc(a.action)}</span><span class="mu">${esc(a.detail)}</span></div>`).join('')||'<p class="mu">暫無紀錄</p>'}</div>`}
 
 function kdsPg(){const l=S.orders.filter(o=>sameDay(o)&&!o.done&&!o.void).sort((a,b)=>a.t-b.t),now=Date.now();
-return l.length?`<div class="items" style="grid-template-columns:repeat(auto-fill,minmax(230px,1fr))">${l.map(o=>{const m=Math.floor((now-o.t)/60000),late=m>=10;return `<div class="card" style="${late?'border:2px solid var(--ac)':''}"><div class="sum"><b style="font-size:20px">#${o.no}</b><span>${o.table==='外賣'?'外賣':'枱'+o.table}</span><span style="${late?'color:var(--ac);font-weight:700':''}">${m}分鐘</span></div>${o.items.map(i=>`<div style="font-size:17px;padding:3px 0"><b>${i.q}×</b> ${i.n}<div class="mu" style="font-size:13px">${(i.ch||[]).map(c=>c.n).concat(i.notes).join('、')}</div></div>`).join('')}<div style="margin-top:8px">${btn('done',o.id,'出餐 ✓',1,'pri')}</div></div>`}).join('')}</div>`:'<p class="mu" style="font-size:18px">暫時冰有待出餐喺單 👍</p>'}
+const printCtl=`<div class="card" style="margin-bottom:10px"><b>廚房自動打印</b><p class="mu" style="font-size:12px">${esc(kitchenPrintStatus)} · 新訂單會自動打印；第一次啟用請按下方按鈕並保持打印站視窗開啟。</p><div class="row">${btn('kitchenPrintStart','','啟用 / 重新連接打印站',0,'pri')} ${btn('kitchenPrintStop','','停止自動打印')}</div><p class="mu" style="font-size:12px">一般瀏覽器會彈出打印對話框；要完全無人操作自動出紙，需在連接打印機的電腦設定 Chrome Kiosk Printing，並保持此廚房頁面開啟。</p></div>`;
+return printCtl+(l.length?`<div class="items" style="grid-template-columns:repeat(auto-fill,minmax(230px,1fr))">${l.map(o=>{const m=Math.floor((now-o.t)/60000),late=m>=10;return `<div class="card" style="${late?'border:2px solid var(--ac)':''}"><div class="sum"><b style="font-size:20px">#${o.no}</b><span>${o.table==='外賣'?'外賣':'枱'+o.table}</span><span style="${late?'color:var(--ac);font-weight:700':''}">${m}分鐘</span></div>${o.items.map(i=>`<div style="font-size:17px;padding:3px 0"><b>${i.q}×</b> ${i.n}<div class="mu" style="font-size:13px">${(i.ch||[]).map(c=>c.n).concat(i.notes).join('、')}</div></div>`).join('')}<div style="margin-top:8px">${btn('done',o.id,'出餐 ✓',1,'pri')}</div></div>`}).join('')}</div>`:'<p class="mu" style="font-size:18px">暫時冰有待出餐喺單 👍</p>')}
 function setPg(){return `<div class="card" style="margin-bottom:10px"><b>帳戶</b><p>${esc(ME.name)} · ${RN[ME.role]}</p><p class="mu" style="font-size:12px">${esc(S.sy||'✓ 已同步')} · 登入 12 小時後會自動登出</p></div>
 <div class="card" style="margin-bottom:10px"><b>備份</b>${S.sm?`<p class="mu">${esc(S.sm)}</p>`:''}<div class="row" style="margin-top:8px">${btn('bkdl','','下載完整備份 (JSON)')}</div><p class="mu" style="font-size:12px">包括所有訂單、菜單、庫存同收銀紀錄,建議每週下載存檔。</p></div>
 <div class="card"><b>自動備份</b><div class="mu" style="font-size:12px;margin-bottom:6px">每日第一次有人使用時自動備份菜單、庫存同收銀設定,保留最近 30 日(唔包括訂單,訂單已經永久存喺資料庫)。</div>${BKL.map(b=>`<div class="sum"><span>${esc(b.day)}</span>${btn('bkr',b.day,S.sd==='b'+b.day?'確定還原?':'還原',S.sd==='b'+b.day)}</div>`).join('')||'<p class="mu">暫無備份</p>'}</div>`}
@@ -252,6 +261,8 @@ co:()=>{S.err='';if(S.cart.length)S.pay={m:'現金',cash:''}},pm:v=>S.pay.m=v,ca
 ok:()=>{if(S.busy)return;const c=calc(),cash=parseFloat(S.pay.cash),o={table:S.table,items:S.cart,...c,svc:S.svc,pay:S.pay.m,cash:S.pay.m==='現金'&&cash>=c.total?cash:null,done:false};o.dd=ded(S.cart);S.busy=1;S.err='';
 api('POST','/orders',cp(slim(o))).then(r=>{if(!S.orders.some(x=>x.id===r.id))S.orders.push(r);S.rcpt=r;S.cart=[];S.pay=null}).catch(e=>{S.err=e.message}).finally(()=>{S.busy=0;render()})},
 done:v=>{const o=S.orders.find(x=>x.id==v);if(!o)return;api('POST','/orders/'+v+'/done',{done:!o.done}).then(r=>{o.done=r.done;render()}).catch(e=>fail(e))},
+kitchenPrintStart:()=>{try{const w=window.open('','hkposKitchenPrinter','width=420,height=720');if(!w){kitchenPrintStatus='瀏覽器封鎖彈出視窗，請允許此網站彈出視窗';render();return}kitchenPrintWindow=w;kitchenPrintEnabled=true;kitchenPrintStatus='打印站已連接，等待新訂單';w.document.open();w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>HK POS 廚房打印站</title></head><body style="font:16px sans-serif;padding:24px">HK POS 廚房打印站已就緒。請保持此視窗開啟。<br><small>新訂單會自動送到此視窗打印。</small></body></html>');w.document.close();render()}catch(e){kitchenPrintStatus='無法啟用打印站：'+e.message;render()}},
+kitchenPrintStop:()=>{kitchenPrintEnabled=false;kitchenPrintStatus='已停止自動打印';if(kitchenPrintWindow&&!kitchenPrintWindow.closed)kitchenPrintWindow.close();kitchenPrintWindow=null;render()},
 close:()=>S.rcpt=null,
 med:v=>{S.sd=null;const m=v.startsWith('new:')?{id:0,c:v.slice(4),n:'',p:''}:MENU.find(x=>x.id==v);S.ed={...m,opts:(m.opts||[]).map(o=>({g:o.g,req:o.req,m:o.m,t:o.ch.map(chE).join('\n')})),r:recT(m.rec||[]),tf:(m.sch||{}).f||'',tt:(m.sch||{}).t||'',dy:(m.sch||{}).d||[]}},
 msave:()=>{grab();const d=S.ed,n=cl(d.n),p=parseFloat(d.p);if(!n||!(p>=0))return;const opts=d.opts.map(o=>({g:o.g,req:o.req,m:o.m,ch:o.t.split('\n').map(s=>s.trim()).filter(Boolean).map(s=>{const rec=pr((s.match(/\{([^}]*)\}/)||[])[1]||'');s=s.replace(/\{[^}]*\}/,'').trim();const r=s.match(/^(.+?)(?:\s+([+-]?\d+(?:\.\d+)?))?$/);return{n:r[1],p:parseFloat(r[2])||0,rec}})})).filter(o=>o.g&&o.ch.length);const rec=pr(d.r),miss=[...new Set([...rec,...opts.flatMap(o=>o.ch.flatMap(c=>c.rec))].map(r=>r.n))].filter(x=>!STK.some(s=>s.n===x));S.msg=miss.length?'以下食材未喺庫存建立，唔會扣料：'+miss.join('、'):'';const e={id:d.id,c:d.c,n,p,off:!!d.off,opts,rec,sch:d.tf&&d.tt?{f:d.tf,t:d.tt,d:d.dy.length==7?[]:d.dy}:null};if(e.id){MENU[MENU.findIndex(x=>x.id==e.id)]=e}else{e.id=Math.max(0,...MENU.map(x=>x.id))+1;MENU.push(e)}saveM();S.ed=null},
@@ -308,6 +319,15 @@ function medit(){const e=S.ed;return `<div class="ov"><div class="card"><b>${e.i
 <div class="row mu">${['日','一','二','三','四','五','六'].map((x,i)=>`<label><input id="dy${i}" type="checkbox" ${e.dy.includes(i)?'checked':''} style="width:auto"> ${x}</label>`).join(' ')}</div><div class="mu" style="font-size:12px;margin-bottom:8px">全唔剔=逐日供應;只剔部分=只喺呢啦星期供應</div>
 ${optsHtml(e)}
 <div class="row">${btn('msave','','儲存',1,'pri')}${btn('mcancel','','取消')}${e.id?btn('mdel',e.id,S.sd==='m'+e.id?'確定刪除?':'刪除',S.sd==='m'+e.id):''}</div></div></div>`}
+function printKitchenTicket(o,manual){
+if(!o||o.void)return;
+if(!kitchenPrintWindow||kitchenPrintWindow.closed){kitchenPrintEnabled=false;kitchenPrintStatus='打印站視窗已關閉，請重新啟用';return}
+const printed=kitchenPrintedSet();if(!manual&&printed.has(String(o.id)))return;
+let width='80mm';try{width=localStorage.getItem('hkpos.receiptWidth')||'80mm'}catch(e){}if(!['58mm','80mm'].includes(width))width='80mm';
+const items=(o.items||[]).map(i=>{const detail=[...(i.ch||[]).map(c=>c.n),...(i.notes||[])].filter(Boolean).join('、');return '<section class="item"><div class="name"><b>'+esc(i.n)+'</b><strong>× '+Number(i.q||0)+'</strong></div>'+(detail?'<div class="detail">'+esc(detail)+'</div>':'')+'</section>'}).join('');
+const html='<!doctype html><html lang="zh-HK"><head><meta charset="utf-8"><title>廚房單 #'+esc(o.no)+'</title><style>@page{size:'+width+' auto;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;width:'+width+';background:#fff;color:#000}body{font-family:Arial,"Microsoft JhengHei","Noto Sans HK",sans-serif;font-size:15px;line-height:1.4;padding:3mm}.ticket{width:100%}.center{text-align:center}.heading{font-size:23px;font-weight:900}.order{font-size:29px;font-weight:900;text-align:center;margin:5px 0}.table{font-size:25px;font-weight:900;text-align:center;border:2px solid #000;padding:5px;margin:6px 0}.meta{font-size:11px}.rule{border-top:2px dashed #000;margin:8px 0}.item{padding:7px 0;border-bottom:1px dashed #777}.name{display:flex;justify-content:space-between;gap:8px;font-size:19px}.detail{font-size:14px;font-weight:700;padding:3px 0 0 8px;overflow-wrap:anywhere}.foot{text-align:center;font-size:11px;margin-top:8px}@media screen{body{margin:12px auto;box-shadow:0 1px 8px #bbb}}</style></head><body><main class="ticket"><div class="center heading">廚房製作單</div><div class="order">#'+esc(o.no)+'</div><div class="table">'+esc(o.table==='外賣'?'外賣':'枱號 '+o.table)+'</div><div class="meta">下單時間：'+esc(new Date(o.t).toLocaleString('zh-HK'))+'</div><div class="rule"></div>'+items+'<div class="rule"></div><div class="foot">請按單製作 · HK POS</div></main></body></html>';
+try{kitchenPrintWindow.document.open();kitchenPrintWindow.document.write(html);kitchenPrintWindow.document.close();kitchenPrintWindow.focus();kitchenPrintWindow.onload=()=>{kitchenPrintWindow.print()};setTimeout(()=>{try{kitchenPrintWindow.focus();kitchenPrintWindow.print()}catch(e){}},250);if(!manual){printed.add(String(o.id));saveKitchenPrinted(printed)}kitchenPrintStatus='已送出廚房單 #'+o.no+'（打印結果需由打印機確認）'}catch(e){kitchenPrintStatus='打印失敗：'+e.message}
+}
 function printReceipt(){
 const o=S.rcpt;if(!o)return;
 let width='80mm';try{width=localStorage.getItem('hkpos.receiptWidth')||'80mm'}catch(e){}
