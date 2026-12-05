@@ -315,6 +315,8 @@ export async function onRequest(ctx) {
       }
       if(seg[1]==='branches'&&seg[2]&&method==='PATCH'){
         const b=await DB.prepare('SELECT id,org_id FROM branches WHERE id=?').bind(Number(seg[2])).first();if(!b)bad('搵唔到分店',404);
+        if(!body.active&&b.id===branchId)bad('請先切換到其他分店，才可以停用目前分店');
+        if(!body.active){const remain=(await DB.prepare('SELECT COUNT(*) AS n FROM branches WHERE org_id=? AND active=1 AND id<>?').bind(b.org_id,b.id).first()).n;if(!remain)bad('每間餐廳至少要保留一間啟用分店');}
         await DB.prepare('UPDATE branches SET active=? WHERE id=?').bind(body.active?1:0,b.id).run();await audit(DB,staff.name,'hq_branch_status','分店 '+b.id+(body.active?' 啟用':' 停用'),b.org_id,b.id);return json({ok:true});
       }
       if(seg[1]==='report'&&method==='GET'){
