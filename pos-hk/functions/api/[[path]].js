@@ -191,6 +191,9 @@ export async function onRequest(ctx) {
       const tables = row ? JSON.parse(row.v) : [];
       const table = tables.find((x) => x.token === token && x.active);
       if (!table) bad('QR Code 無效或已停用', 404);
+      const securityRow = await DB.prepare("SELECT v FROM kv WHERE k='qr_security'").first();
+      const security = securityRow ? JSON.parse(securityRow.v) : { paused: false };
+      if (security.paused) bad('餐廳暫停 QR 自助點餐，請通知店員', 503);
       const menuRow = await DB.prepare("SELECT v FROM kv WHERE k='menu'").first();
       if (!menuRow) bad('餐牌尚未設定', 503);
       const cfg = JSON.parse(menuRow.v);
@@ -203,6 +206,9 @@ export async function onRequest(ctx) {
       const tables = row ? JSON.parse(row.v) : [];
       const table = tables.find((x) => x.token === token && x.active);
       if (!table) bad('QR Code 無效或已停用', 404);
+      const securityRow = await DB.prepare("SELECT v FROM kv WHERE k='qr_security'").first();
+      const security = securityRow ? JSON.parse(securityRow.v) : { paused: false };
+      if (security.paused) bad('餐廳暫停 QR 自助點餐，請通知店員', 503);
       if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) bad('請選擇餐點');
       const menuRow = await DB.prepare("SELECT v FROM kv WHERE k='menu'").first();
       if (!menuRow) bad('餐牌尚未設定', 503);
@@ -234,12 +240,47 @@ export async function onRequest(ctx) {
         items.push({id:Number(m.id)||0,n:String(m.n).slice(0,40),p:price,q,notes,ch:selected.map((c)=>({n:c.n,p:c.p}))});
       }
       const dd=Object.entries(ddMap).map(([n,a])=>({n,a:rnd(a)}));
+      // QR abuse protection: stable request IDs, per-table throttling and duplicate-basket warning.
+      await DB.prepare(`CREATE TABLE IF NOT EXISTS qr_security_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL, table_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL, status TEXT NOT NULL, detail TEXT DEFAULT '',
+        request_id TEXT UNIQUE, fingerprint TEXT, order_id INTEGER
+      )`).run();
+      const requestId = String(body.requestId || crypto.randomUUID());
+      if (!/^[a-f0-9-]{36}$/i.test(requestId)) bad('訂單識別碼不正確');
+      const prior = await DB.prepare('SELECT order_id FROM qr_security_events WHERE request_id=?').bind(requestId).first();
+      if (prior && prior.order_id) {
+        const existing = await DB.prepare('SELECT id,t,data FROM orders WHERE id=?').bind(prior.order_id).first();
+        if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
+      }
+      if (prior) bad('訂單正在處理，請勿重複提交；如未見訂單，請通知店員', 409);
+      const tokenHash = hex(await crypto.subtle.digest('SHA-256', enc.encode(token)));
+      const fingerprint = JSON.stringify(items.map((i) => ({ id: i.id, q: i.q, choices: i.ch.map((x) => x.n), notes: i.notes })).sort((a,b) => a.id-b.id));
+      const duplicate = await DB.prepare("SELECT id FROM qr_security_events WHERE token_hash=? AND fingerprint=? AND status='accepted' AND created_at>? ORDER BY id DESC LIMIT 1")
+        .bind(tokenHash, fingerprint, now - 30000).first();
+      if (duplicate && !body.confirmDuplicate) {
+        await DB.prepare("INSERT INTO qr_security_events(token_hash,table_name,created_at,status,detail,fingerprint) VALUES(?,?,?,'duplicate_warning','30秒內出現相同餐點組合',?)")
+          .bind(tokenHash, table.table, now, fingerprint).run();
+        await audit(DB,'QR安全防護','qr_duplicate_warning',`枱${table.table} 30秒內相同餐點組合`);
+        bad('偵測到這張枱在 30 秒內已送出相同餐點。若確定是另一張新訂單，請再次確認。', 409);
+      }
+      const counts = await DB.prepare("SELECT SUM(CASE WHEN created_at>? THEN 1 ELSE 0 END) AS minute_count, COUNT(*) AS ten_minute_count FROM qr_security_events WHERE token_hash=? AND status='accepted' AND created_at>?")
+        .bind(now - 60000, tokenHash, now - 600000).first();
+      if (Number(counts?.minute_count || 0) >= 5 || Number(counts?.ten_minute_count || 0) >= 20) {
+        await DB.prepare("INSERT INTO qr_security_events(token_hash,table_name,created_at,status,detail) VALUES(?,?,?,'rate_limited','超出餐枱下單頻率限制')")
+          .bind(tokenHash, table.table, now).run();
+        await audit(DB,'QR安全防護','qr_rate_limited',`枱${table.table} 下單頻率超出限制`);
+        bad('這張枱下單太頻密，請稍等一會或通知店員。', 429);
+      }
       const order=cleanOrder({table:table.table,items,svc:true,pay:'待付款',dd},{name:'QR客人',id:0});
       order.source='QR';
       const day=hkDay(now);
       const n=(await DB.prepare('INSERT INTO counters(day,n) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n').bind(day).first()).n;
       order.no=String(n).padStart(3,'0');
       const r=await DB.prepare('INSERT INTO orders(day,t,u,data) VALUES(?,?,?,?) RETURNING id').bind(day,now,now,JSON.stringify(order)).first();
+      await DB.prepare("INSERT INTO qr_security_events(token_hash,table_name,created_at,status,detail,request_id,fingerprint,order_id) VALUES(?,?,?,'accepted',?,?,?,?)")
+        .bind(tokenHash, table.table, now, `訂單 #${order.no}`, requestId, fingerprint, r.id).run();
+      await DB.prepare('DELETE FROM qr_security_events WHERE created_at<?').bind(now - DAY).run();
       await audit(DB,'QR客人','qr_order',`#${order.no} 枱${table.table}`);
       return json({id:r.id,t:now,...order},201);
     }
@@ -386,6 +427,29 @@ export async function onRequest(ctx) {
         await DB.prepare('UPDATE orders SET data=json_patch(data,?),u=? WHERE id=?').bind(JSON.stringify(patch), now, id).run();
         await audit(DB, staff.name, 'void', `#${o.no} $${o.total} ${body.reason}${body.restock ? ' 退庫存' : ''} 批准:${approver.name}`);
         return json(patch);
+      }
+    }
+
+    // Manager QR security controls and recent security events.
+    if (seg[0] === 'qr-security') {
+      need(staff, 'manager');
+      await DB.prepare(`CREATE TABLE IF NOT EXISTS qr_security_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL, table_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL, status TEXT NOT NULL, detail TEXT DEFAULT '',
+        request_id TEXT UNIQUE, fingerprint TEXT, order_id INTEGER
+      )`).run();
+      if (method === 'GET') {
+        const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_security'").first();
+        const settings = row ? JSON.parse(row.v) : { paused: false };
+        const events = (await DB.prepare("SELECT id,table_name,created_at,status,detail FROM qr_security_events WHERE status!='accepted' ORDER BY id DESC LIMIT 30").all()).results;
+        return json({ settings, events });
+      }
+      if (method === 'PATCH') {
+        const settings = { paused: !!body.paused };
+        await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_security',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
+          .bind(JSON.stringify(settings), now, staff.name).run();
+        await audit(DB, staff.name, 'qr_security_pause', settings.paused ? '全店暫停 QR 點餐' : '恢復全店 QR 點餐');
+        return json({ settings });
       }
     }
 
