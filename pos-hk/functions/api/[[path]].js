@@ -557,8 +557,8 @@ export async function onRequest(ctx) {
     }
     if (seg[0] === 'backup.json' && method === 'GET') {
       need(staff, 'manager');
-      const kv=(await DB.prepare('SELECT k,v FROM tenant_kv WHERE branch_id=?').bind(branchId).all()).results;const cfg={};kv.forEach(r=>cfg[r.k]=JSON.parse(r.v));const orders=(await DB.prepare('SELECT id,t,data FROM orders WHERE branch_id=? ORDER BY t').bind(branchId).all()).results.map(rowToOrder);
-      return json({ v: 2, exportedAt: now, cfg, orders });
+      const kv=(await DB.prepare('SELECT k,v FROM tenant_kv WHERE branch_id=?').bind(branchId).all()).results;const cfg={};kv.forEach(r=>cfg[r.k]=JSON.parse(r.v));cfg.qr_tables=(await DB.prepare('SELECT table_name AS "table",token,active,created_at AS createdAt FROM qr_tables WHERE branch_id=? ORDER BY id').bind(branchId).all()).results;const orders=(await DB.prepare('SELECT id,t,data FROM orders WHERE branch_id=? ORDER BY t').bind(branchId).all()).results.map(rowToOrder);
+      return json({ v: 3, exportedAt: now, orgId, branchId, cfg, orders });
     }
 
     bad('搵唔到呢個 API', 404);
