@@ -309,8 +309,9 @@ export async function onRequest(ctx) {
           cash = Number(body.cash);
           if (!Number.isFinite(cash) || cash < order.total) bad('收款金額不足');
         }
-        await DB.prepare("UPDATE orders SET data=json_set(data,'$.pay',json(?),'$.cash',json(?),'$.paidBy',?),u=? WHERE id=?")
-          .bind(JSON.stringify(body.pay), cash == null ? 'null' : JSON.stringify(cash), staff.name, now, id).run();
+        const paid = await DB.prepare("UPDATE orders SET data=json_set(data,'$.pay',json(?),'$.cash',json(?),'$.paidBy',?),u=? WHERE id=? AND json_extract(data,'$.pay')='待付款' RETURNING id")
+          .bind(JSON.stringify(body.pay), cash == null ? 'null' : JSON.stringify(cash), staff.name, now, id).first();
+        if (!paid) bad('呢張單已經完成收款，請重新整理訂單',409);
         await audit(DB, staff.name, 'qr_order_paid', `#${order.no} ${body.pay}`);
         return json({ pay: body.pay, cash });
       }
