@@ -32,6 +32,7 @@ main{padding:14px;max-width:1100px;margin:auto}
 .ov .card{width:100%;max-width:420px;max-height:90vh;overflow:auto}
 input,textarea{font:inherit;width:100%;padding:10px;border-radius:10px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)}
 .rc{font-family:ui-monospace,Menlo,monospace;font-size:13px;white-space:pre-wrap}
+.receipt-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}.receipt-tools select{flex:1;min-width:110px;padding:9px;border-radius:9px}
 .done{opacity:.55}
 select{font:inherit;background:var(--bg);color:var(--tx);border:1px solid var(--bd)}
 </style></head>
@@ -263,7 +264,7 @@ cup:v=>{const t=CATS[v-1];CATS[v-1]=CATS[v];CATS[v]=t;saveM()},
 cdel:v=>{if(MENU.some(m=>m.c===CATS[v])){S.msg='分類內仍有餐點，請先移走或刪除';S.sd=null;return}S.msg='';if(S.sd==='c'+v){CATS.splice(v,1);saveM();S.sd=null}else S.sd='c'+v},
 nsave:()=>{NOTES=document.getElementById('notes').value.split(/[,，、\s]+/).map(cl).filter(Boolean);saveM()},
 clr:()=>{if(S.sure){S.orders=[];save();S.sure=0}else S.sure=1}};
-document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;A[b.dataset.a](b.dataset.v);render()});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;if(b.dataset.a==='printReceipt'){printReceipt();return}A[b.dataset.a](b.dataset.v);render()});
 document.addEventListener('input',e=>{if(e.target.id!=='cash')return;S.pay.cash=e.target.value;const c=calc(),v=parseFloat(e.target.value);document.getElementById('chg').textContent=v>=c.total?'找續 '+$(v-c.total):''});
 const btn=(a,v,t,on,x='')=>`<button class="${on?'on':''} ${x}" data-a="${a}" data-v="${v}">${t}</button>`;
 function pos(){const c=calc();
@@ -307,6 +308,21 @@ function medit(){const e=S.ed;return `<div class="ov"><div class="card"><b>${e.i
 <div class="row mu">${['日','一','二','三','四','五','六'].map((x,i)=>`<label><input id="dy${i}" type="checkbox" ${e.dy.includes(i)?'checked':''} style="width:auto"> ${x}</label>`).join(' ')}</div><div class="mu" style="font-size:12px;margin-bottom:8px">全唔剔=逐日供應;只剔部分=只喺呢啦星期供應</div>
 ${optsHtml(e)}
 <div class="row">${btn('msave','','儲存',1,'pri')}${btn('mcancel','','取消')}${e.id?btn('mdel',e.id,S.sd==='m'+e.id?'確定刪除?':'刪除',S.sd==='m'+e.id):''}</div></div></div>`}
+function printReceipt(){
+const o=S.rcpt;if(!o)return;
+let width='80mm';try{width=localStorage.getItem('hkpos.receiptWidth')||'80mm'}catch(e){}
+if(!['58mm','80mm'].includes(width))width='80mm';
+const rows=o.items.map(i=>{
+const detail=[...(i.ch||[]).map(c=>c.n),...(i.notes||[])].filter(Boolean).join('、');
+return '<div class="item"><div class="line"><span>'+esc(i.n)+' ×'+Number(i.q||0)+'</span><b>'+$(Number(i.p||0)*Number(i.q||0))+'</b></div>'+(detail?'<div class="detail">'+esc(detail)+'</div>':'')+'</div>';
+}).join('');
+const cashLine=o.cash!=null?'<div class="line"><span>收款</span><span>'+$(o.cash)+'</span></div><div class="line"><span>找續</span><span>'+$(Math.max(0,o.cash-o.total))+'</span></div>':'';
+const html='<!doctype html><html lang="zh-HK"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>收據 #'+esc(o.no)+'</title><style>@page{size:'+width+' auto;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;width:'+width+';background:#fff;color:#000}body{font-family:Arial,"Microsoft JhengHei","Noto Sans HK",sans-serif;font-size:12px;line-height:1.45;padding:3mm}.receipt{width:100%}.center{text-align:center}.brand{font-size:17px;font-weight:700;margin-bottom:3px}.muted{font-size:10px}.rule{border-top:1px dashed #000;margin:7px 0}.line{display:flex;justify-content:space-between;gap:8px;margin:3px 0}.item{margin:5px 0}.detail{font-size:10px;padding-left:8px;overflow-wrap:anywhere}.total{font-size:16px;font-weight:700}.thanks{margin-top:12px;text-align:center;font-size:11px}@media screen{body{margin:12px auto;box-shadow:0 1px 8px #bbb}}</style></head><body><main class="receipt"><div class="center"><div class="brand">港式餐廳</div><div>收據 / RECEIPT</div></div><div class="rule"></div><div class="line"><span>單號</span><b>#'+esc(o.no)+'</b></div><div class="line"><span>枱號</span><span>'+esc(o.table==='外賣'?'外賣':'枱 '+o.table)+'</span></div><div class="line"><span>日期</span><span>'+esc(new Date(o.t).toLocaleString('zh-HK'))+'</span></div><div class="rule"></div>'+rows+'<div class="rule"></div><div class="line"><span>小計</span><span>'+$(o.sub)+'</span></div><div class="line"><span>服務費</span><span>'+$(o.sv)+'</span></div><div class="line total"><span>總數</span><span>'+$(o.total)+'</span></div><div class="rule"></div><div class="line"><span>付款方式</span><b>'+esc(o.pay)+'</b></div>'+cashLine+'<div class="rule"></div><div class="thanks">多謝惠顧<br>歡迎再次光臨</div></main></body></html>';
+const w=window.open('','_blank','width=420,height=720');
+if(!w){alert('瀏覽器封鎖了打印視窗，請允許此網站開啟彈出視窗後再試。');return}
+w.document.open();w.document.write(html);w.document.close();w.focus();
+w.onload=()=>{w.print()};
+}
 function modal(){
 if(S.ed)return medit();
 if(S.pick)return pickM();
@@ -321,7 +337,7 @@ ${o.items.map(i=>i.n+' ×'+i.q+'  '+$(i.p*i.q)+((i.ch||[]).length||i.notes.lengt
 服務費 ${$(o.sv)}
 總數 ${$(o.total)}
 付款 ${o.pay}${o.cash?'\n收款 '+$(o.cash)+' 找續 '+$(o.cash-o.total):''}</div>
-<div class="row" style="margin-top:10px">${btn('close','','完成',1,'pri')}</div></div></div>`}
+<div class="receipt-tools"><select id="receiptWidth" aria-label="收據紙寬" onchange="try{localStorage.setItem('hkpos.receiptWidth',this.value)}catch(e){}"><option value="80mm">80mm 紙卷</option><option value="58mm">58mm 紙卷</option></select><button class="pri" data-a="printReceipt">打印收據</button><button data-a="printReceipt">重新打印</button></div><div class="row" style="margin-top:10px">${btn('close','','完成',1,'pri')}</div></div></div>`}
 return ''}
 function render(){
 derive();S.late=0;document.getElementById('sy').textContent=S.sy||'';
