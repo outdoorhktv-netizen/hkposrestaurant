@@ -16,7 +16,7 @@ header{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1
 header b{font-size:17px;margin-right:auto}
 main{padding:14px;max-width:1100px;margin:auto}
 .g2{display:grid;grid-template-columns:1fr 340px;gap:14px}
-@media(max-width:760px){.g2{grid-template-columns:1fr}}
+@media(max-width:760px){.g2{grid-template-columns:1fr}}@media print{header,button{display:none!important}body{background:#fff}.card{break-inside:avoid;border:0;box-shadow:none}}
 .card{background:var(--sf);border:1px solid var(--bd);border-radius:14px;padding:12px}
 .row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
 .items{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
@@ -81,13 +81,13 @@ const mvAdd=sg=>{const a=parseFloat(document.getElementById('ma').value),r=cl(do
 document.addEventListener('input',e=>{const d=e.target.dataset.d;if(d===undefined)return;S.cnt[d]=e.target.value;const t=cntT(),x=Math.round((t-calcSh(C.cur,Date.now()).exp)*10)/10,f=document.getElementById('dif');document.getElementById('cnt').textContent=$(t);f.textContent=difT(x);f.style.color=x?'var(--ac)':'inherit'});
 function cashPg(){const sh=C.cur;let h='';
 if(!sh)h=`<div class="card" style="margin-bottom:10px"><b>開鋪</b><p class="mu">輸入錢箱入面嘅開鋪零錢</p><div class="row"><input id="cf" type="number" inputmode="decimal" placeholder="開鋪零錢 (HK$)" style="flex:1;width:auto">${btn('copen','','開鋪',1,'pri')}</div></div>`;
-else{const c=calcSh(sh,Date.now()),pm={};c.os.filter(o=>!o.void&&o.pay!=='現金').forEach(o=>pm[o.pay]=(pm[o.pay]||0)+o.total);const t=cntT(),d=Math.round((t-c.exp)*10)/10;
+else{const c=calcSh(sh,Date.now()),pm={};c.os.filter(o=>!o.void&&o.pay!=='現金'&&o.pay!=='待付款').forEach(o=>pm[o.pay]=(pm[o.pay]||0)+o.total);const unpaid=c.os.filter(o=>!o.void&&o.pay==='待付款').reduce((s,o)=>s+o.total,0);const t=cntT(),d=Math.round((t-c.exp)*10)/10;
 h=`<div class="card" style="margin-bottom:10px"><div class="mu">開鋪 ${tm(sh.open)}</div>
 <div class="sum"><span>開鋪零錢</span><span>${$(sh.float)}</span></div>
 <div class="sum"><span>現金銷售</span><span>${$(c.cs)}</span></div>
 <div class="sum"><span>現金出入</span><span>${$(c.mv)}</span></div>
 <div class="sum big"><span>系統應有現金</span><span>${$(c.exp)}</span></div>
-${Object.entries(pm).map(([k,v])=>`<div class="sum mu"><span>${k}(非現金)</span><span>${$(v)}</span></div>`).join('')}</div>
+${Object.entries(pm).map(([k,v])=>`<div class="sum mu"><span>${k}(非現金)</span><span>${$(v)}</span></div>`).join('')}${unpaid?`<div class="sum" style="color:var(--ac)"><span>QR 未收款</span><span>${$(unpaid)}</span></div>`:''}</div>
 <div class="card" style="margin-bottom:10px"><b>現金出入</b>
 ${sh.mv.map(m=>`<div class="sum"><span>${tm(m.t)} ${m.r}</span><span>${m.a>0?'+':''}${$(m.a)}</span></div>`).join('')}
 <div class="row" style="margin-top:8px"><input id="ma" type="number" inputmode="decimal" placeholder="金額" style="flex:1;width:auto"><input id="mr" placeholder="原因(買餐/找換)" style="flex:2;width:auto"></div>
@@ -181,7 +181,7 @@ function setPg(){return `<div class="card" style="margin-bottom:10px"><b>帳戶<
 <div class="card" style="margin-bottom:10px"><b>備份</b>${S.sm?`<p class="mu">${esc(S.sm)}</p>`:''}<div class="row" style="margin-top:8px">${btn('bkdl','','下載完整備份 (JSON)')}</div><p class="mu" style="font-size:12px">包括所有訂單、菜單、庫存同收銀紀錄,建議每週下載存檔。</p></div>
 <div class="card"><b>自動備份</b><div class="mu" style="font-size:12px;margin-bottom:6px">每日第一次有人使用時自動備份菜單、庫存同收銀設定,保留最近 30 日(唔包括訂單,訂單已經永久存喺資料庫)。</div>${BKL.map(b=>`<div class="sum"><span>${esc(b.day)}</span>${btn('bkr',b.day,S.sd==='b'+b.day?'確定還原?':'還原',S.sd==='b'+b.day)}</div>`).join('')||'<p class="mu">暫無備份</p>'}</div>`}
 const sales=()=>{const it={},op={};
-S.orders.filter(o=>!o.void&&inR(o.t)).forEach(o=>o.items.forEach(i=>{const mm=MENU.find(x=>x.id===i.id),r=it[i.n]=it[i.n]||{n:i.n,c:mm?mm.c:'(已刪除)',q:0,a:0};r.q+=i.q;r.a+=i.p*i.q;
+S.orders.filter(o=>!o.void&&o.pay!=='待付款'&&inR(o.t)).forEach(o=>o.items.forEach(i=>{const mm=MENU.find(x=>x.id===i.id),r=it[i.n]=it[i.n]||{n:i.n,c:mm?mm.c:'(已刪除)',q:0,a:0};r.q+=i.q;r.a+=i.p*i.q;
 (i.ch||[]).forEach(c=>{const k=i.n+' › '+c.n,s=op[k]=op[k]||{n:k,q:0,a:0};s.q+=i.q;s.a+=c.p*i.q})}));
 const so=S.sk==='a'?(a,b)=>b.a-a.a:(a,b)=>b.q-a.q;return{it:Object.values(it).sort(so),op:Object.values(op).sort(so)}};
 XP.items=()=>{const s=sales();return[['類別','餐點','數量','金額'],...s.it.map(r=>[r.c,r.n,r.q,rnd(r.a)])]};
@@ -307,11 +307,11 @@ function orders(){const l=S.orders.filter(sameDay).reverse();
 return l.length?l.map(o=>`<div class="card ${o.done||o.void?'done':''}" style="margin-bottom:8px"><div class="sum"><b>#${o.no} · ${o.table==='外賣'?'外賣':'枱'+o.table}</b>${o.void?' <span style="color:var(--ac)">已作廢</span>':''}<span class="mu">${new Date(o.t).toLocaleTimeString('zh-HK',{hour:'2-digit',minute:'2-digit'})} · ${o.pay==='待付款'?'待收款':o.pay}</span></div>
 ${o.source==='QR'?'<small class="mu">客人 QR Code 自助點餐</small>':''}${o.items.map(i=>`<div>${i.n} ×${i.q} <small class="mu">${(i.ch||[]).map(c=>c.n).concat(i.notes).join(' ')}</small></div>`).join('')}
 <div class="sum"><b style="${o.void?'text-decoration:line-through':''}">${$(o.total)}</b>${o.void?`<span class="mu">${o.vr}${o.vs?' · 已退庫存':''}</span>`:`<span>${o.pay==='待付款'?btn('settle',o.id,'收款',1,'pri'):''} ${btn('done',o.id,o.done?'已出餐 ✓':'出餐',o.done)} ${btn('vo',o.id,o.done?'退款':'作廢')}</span>`}</div></div>`).join(''):'<p class="mu">今日未有訂單</p>'}
-function report(){const all=S.orders.filter(sameDay),l=all.filter(o=>!o.void),vd=all.filter(o=>o.void),tot=l.reduce((s,o)=>s+o.total,0),by={},it={};
+function report(){const all=S.orders.filter(sameDay),l=all.filter(o=>!o.void&&o.pay!=='待付款'),pending=all.filter(o=>!o.void&&o.pay==='待付款'),vd=all.filter(o=>o.void),tot=l.reduce((s,o)=>s+o.total,0),by={},it={};
 l.forEach(o=>{by[o.pay]=(by[o.pay]||0)+o.total;o.items.forEach(i=>it[i.n]=(it[i.n]||0)+i.q)});
 const top=Object.entries(it).sort((a,b)=>b[1]-a[1]).slice(0,5);
 return `<div class="card"><div class="mu">今日營業額</div><div class="big" style="font-size:30px">${$(tot)}</div>
-<div class="mu">${l.length} 張單 · 平均 ${$(l.length?tot/l.length:0)}</div>${vd.length?`<div class="mu" style="color:var(--ac)">作廢/退款 ${vd.length} 張 · ${$(vd.reduce((s,o)=>s+o.total,0))}</div>`:''}</div>
+<div class="mu">${l.length} 張已付款 · 平均 ${$(l.length?tot/l.length:0)}</div>${pending.length?`<div class="mu" style="color:var(--ac)">未收款 ${pending.length} 張 · ${$(pending.reduce((s,o)=>s+o.total,0))}</div>`:''}${vd.length?`<div class="mu" style="color:var(--ac)">作廢/退款 ${vd.length} 張 · ${$(vd.reduce((s,o)=>s+o.total,0))}</div>`:''}</div>
 <div class="card" style="margin-top:10px"><b>付款方式</b>${Object.entries(by).map(([k,v])=>`<div class="sum"><span>${k}</span><span>${$(v)}</span></div>`).join('')||'<p class="mu">暫無資料</p>'}</div>
 <div class="card" style="margin-top:10px"><b>熱賣 Top 5</b>${top.map(([k,v])=>`<div class="sum"><span>${k}</span><span>${v} 份</span></div>`).join('')||'<p class="mu">暫無資料</p>'}</div>
 ${salesCard()}
