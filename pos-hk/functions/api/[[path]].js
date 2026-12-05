@@ -347,7 +347,7 @@ export async function onRequest(ctx) {
       const cfg = {};
       const keys = CFG_READ[staff.role];
       if (keys.length) {
-        const rows = (await DB.prepare(`SELECT k,v,u FROM kv WHERE u>? AND k IN (${keys.map(() => '?').join(',')})`).bind(since, ...keys).all()).results;
+        const rows=(await DB.prepare(`SELECT k,v,u FROM tenant_kv WHERE branch_id=? AND u>? AND k IN (${keys.map(()=>'?').join(',')})`).bind(branchId,since,...keys).all()).results;
         rows.forEach((r) => { cfg[r.k] = JSON.parse(r.v); });
       }
       let rows;
@@ -357,20 +357,20 @@ export async function onRequest(ctx) {
         else if (staff.role === 'manager') from = hkDay(now - 62 * DAY);
         else {
           let base = now - 2 * DAY;
-          const st = await DB.prepare("SELECT v FROM kv WHERE k='stock'").first();
+          const st=await tenantGet(DB,branchId,'stock');
           if (st) {
             const bts = (JSON.parse(st.v).stk || []).map((x) => x.bt).filter((x) => x > 0);
             if (bts.length) base = Math.min(base, ...bts);
           }
           from = hkDay(Math.max(base, now - 62 * DAY));
         }
-        rows = (await DB.prepare('SELECT id,t,data FROM orders WHERE day>=? ORDER BY t').bind(from).all()).results;
+        rows=(await DB.prepare('SELECT id,t,data FROM orders WHERE branch_id=? AND day>=? ORDER BY t').bind(branchId,from).all()).results;
       } else {
-        rows = (await DB.prepare('SELECT id,t,data FROM orders WHERE u>? ORDER BY t LIMIT 2000').bind(since).all()).results;
+        rows=(await DB.prepare('SELECT id,t,data FROM orders WHERE branch_id=? AND u>? ORDER BY t LIMIT 2000').bind(branchId,since).all()).results;
       }
       let orders = rows.map(rowToOrder);
       if (staff.role === 'kitchen') orders = orders.map(stripForKitchen);
-      ctx.waitUntil(ensureBackup(env, now).catch(() => {}));
+      ctx.waitUntil(ensureBackup(env,now,orgId,branchId).catch(()=>{}));
       return json({ now, orders, cfg });
     }
 
@@ -387,17 +387,17 @@ export async function onRequest(ctx) {
           if (!Number.isSafeInteger(requestedTime) || requestedTime > now + 5 * 60000 || requestedTime < now - 30 * DAY) bad('訂單時間不正確');
           orderTime = requestedTime;
           await DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_client_ref ON orders(json_extract(data,'$.clientRef')) WHERE json_extract(data,'$.clientRef') IS NOT NULL").run();
-          const existing = await DB.prepare("SELECT id,t,data FROM orders WHERE json_extract(data,'$.clientRef')=?").bind(clientRef).first();
+          const existing=await DB.prepare("SELECT id,t,data FROM orders WHERE json_extract(data,'$.clientRef')=? AND branch_id=?").bind(clientRef,branchId).first();
           if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
           o.clientRef = clientRef;
           o.t = orderTime;
         }
         const day = hkDay(orderTime);
-        const n = (await DB.prepare('INSERT INTO counters(day,n) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n').bind(day).first()).n;
+        const n=(await DB.prepare('INSERT INTO branch_counters(org_id,branch_id,day,n) VALUES(?,?,?,1) ON CONFLICT(branch_id,day) DO UPDATE SET n=n+1 RETURNING n').bind(orgId,branchId,day).first()).n;
         o.no = String(n).padStart(3, '0');
         let r;
         try {
-          r = await DB.prepare('INSERT INTO orders(day,t,u,data) VALUES(?,?,?,?) RETURNING id').bind(day, orderTime, now, JSON.stringify(o)).first();
+          r=await DB.prepare('INSERT INTO orders(day,t,u,data,org_id,branch_id) VALUES(?,?,?,?,?,?) RETURNING id').bind(day,orderTime,now,JSON.stringify(o),orgId,branchId).first();
         } catch (error) {
           if (clientRef) {
             const existing = await DB.prepare("SELECT id,t,data FROM orders WHERE json_extract(data,'$.clientRef')=?").bind(clientRef).first();
@@ -412,21 +412,21 @@ export async function onRequest(ctx) {
         const f = url.searchParams.get('from'), t = url.searchParams.get('to');
         const re = /^\d{4}-\d\d-\d\d$/;
         if (!re.test(f || '') || !re.test(t || '')) bad('日期格式唔啱');
-        const rows = (await DB.prepare('SELECT id,t,data FROM orders WHERE day>=? AND day<=? ORDER BY t LIMIT 20000').bind(f, t).all()).results;
+        const rows=(await DB.prepare('SELECT id,t,data FROM orders WHERE branch_id=? AND day>=? AND day<=? ORDER BY t LIMIT 20000').bind(branchId,f,t).all()).results;
         return json({ orders: rows.map(rowToOrder) });
       }
       const id = Number(seg[1]);
       if (id && seg[2] === 'done' && method === 'POST') {
         const done = !!body.done;
-        const r = await DB.prepare("UPDATE orders SET data=json_set(data,'$.done',json(?),'$.doneBy',?),u=? WHERE id=? RETURNING id")
-          .bind(done ? 'true' : 'false', staff.name, now, id).first();
+        const r = await DB.prepare("UPDATE orders SET data=json_set(data,'$.done',json(?),'$.doneBy',?),u=? WHERE id=? AND branch_id=? RETURNING id")
+          .bind(done?'true':'false',staff.name,now,id,branchId).first();
         if (!r) bad('搵唔到訂單', 404);
         return json({ done });
       }
       if (id && seg[2] === 'pay' && method === 'POST') {
         need(staff, 'manager', 'cashier');
         if (!SETTLE_PAYS.includes(body.pay)) bad('付款方式唔啱');
-        const row = await DB.prepare('SELECT data FROM orders WHERE id=?').bind(id).first();
+        const row=await DB.prepare('SELECT data FROM orders WHERE id=? AND branch_id=?').bind(id,branchId).first();
         if (!row) bad('搵唔到訂單',404);
         const order = JSON.parse(row.data);
         if (order.source !== 'QR' || order.pay !== '待付款') bad('呢張單唔需要收款');
@@ -435,8 +435,8 @@ export async function onRequest(ctx) {
           cash = Number(body.cash);
           if (!Number.isFinite(cash) || cash < order.total) bad('收款金額不足');
         }
-        const paid = await DB.prepare("UPDATE orders SET data=json_set(data,'$.pay',json(?),'$.cash',json(?),'$.paidBy',?),u=? WHERE id=? AND json_extract(data,'$.pay')='待付款' RETURNING id")
-          .bind(JSON.stringify(body.pay), cash == null ? 'null' : JSON.stringify(cash), staff.name, now, id).first();
+        const paid = await DB.prepare("UPDATE orders SET data=json_set(data,'$.pay',json(?),'$.cash',json(?),'$.paidBy',?),u=? WHERE id=? AND branch_id=? AND json_extract(data,'$.pay')='待付款' RETURNING id")
+          .bind(JSON.stringify(body.pay),cash==null?'null':JSON.stringify(cash),staff.name,now,id,branchId).first();
         if (!paid) bad('呢張單已經完成收款，請重新整理訂單',409);
         await audit(DB, staff.name, 'qr_order_paid', `#${order.no} ${body.pay}`);
         return json({ pay: body.pay, cash });
@@ -460,7 +460,7 @@ export async function onRequest(ctx) {
         const o = JSON.parse(row.data);
         if (o.void) bad('呢張單已經作廢');
         const patch = { void: true, vt: now, vr: body.reason, vs: !!body.restock, voidBy: staff.name, approvedBy: approver.name };
-        await DB.prepare('UPDATE orders SET data=json_patch(data,?),u=? WHERE id=?').bind(JSON.stringify(patch), now, id).run();
+        await DB.prepare('UPDATE orders SET data=json_patch(data,?),u=? WHERE id=? AND branch_id=?').bind(JSON.stringify(patch),now,id,branchId).run();
         await audit(DB, staff.name, 'void', `#${o.no} $${o.total} ${body.reason}${body.restock ? ' 退庫存' : ''} 批准:${approver.name}`);
         return json(patch);
       }
