@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>港式餐廳｜手機點餐</title>
+<style>
+:root{--bg:#f6f4ef;--card:#fff;--ink:#211f1c;--muted:#777168;--red:#c8102e;--line:#e6e0d7}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Noto Sans HK","PingFang HK","Microsoft JhengHei",sans-serif}
+header{background:#fff;border-bottom:1px solid var(--line);padding:18px 16px;position:sticky;top:0;z-index:2}header .top{max-width:760px;margin:auto;display:flex;justify-content:space-between;align-items:center;gap:12px}h1{font-size:20px;margin:0}main{max-width:760px;margin:auto;padding:16px 14px 120px}.sub{color:var(--muted);font-size:13px}.table{background:#fff4f5;color:var(--red);padding:6px 12px;border-radius:99px;font-weight:700;white-space:nowrap}
+.cats{display:flex;gap:8px;overflow:auto;padding:12px 0;position:sticky;top:65px;background:var(--bg);z-index:1}.cats button,.chip{white-space:nowrap;border:1px solid var(--line);background:#fff;border-radius:99px;padding:8px 13px}.cats button.active,.primary{background:var(--red);color:#fff;border-color:var(--red)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.item{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:13px;display:flex;flex-direction:column;min-height:132px}.item h3{margin:0 0 5px;font-size:16px}.price{font-weight:800;margin-top:auto;padding:10px 0}.item button{width:100%}
+button{font:inherit;border:1px solid var(--line);border-radius:10px;padding:10px 13px;background:#fff;color:var(--ink);cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}.primary{font-weight:700}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}.cartline{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}.qty{display:flex;align-items:center;gap:8px}.qty button{padding:3px 10px}.total{font-size:20px;font-weight:800}.fixed{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid var(--line);padding:12px 14px calc(12px + env(safe-area-inset-bottom));z-index:3}.fixedin{max-width:760px;margin:auto;display:flex;align-items:center;gap:12px}.fixedin>div{flex:1}.fixed button{min-width:145px}
+.overlay{position:fixed;inset:0;background:#0008;z-index:5;display:flex;align-items:flex-end;justify-content:center;padding:12px}.sheet{width:100%;max-width:600px;max-height:88vh;overflow:auto;background:#fff;border-radius:18px;padding:18px}.sheet h2{margin:0 0 6px}.group{padding:12px 0;border-top:1px solid var(--line)}.choice{display:flex;justify-content:space-between;align-items:center;padding:7px 0;gap:8px}.choice label{display:flex;gap:8px;align-items:center;flex:1}.choice input{width:auto}.notes{display:flex;flex-wrap:wrap;gap:7px}.notes label{border:1px solid var(--line);border-radius:99px;padding:7px 10px;font-size:13px}.notes input{width:auto}
+.success{text-align:center;padding:34px 14px}.success .tick{font-size:50px;color:#17834c}.error{color:#b00020}.muted{color:var(--muted)}
+@media(max-width:390px){.grid{grid-template-columns:1fr}.fixed button{min-width:120px}}
+</style>
+</head>
+<body>
+<header><div class="top"><div><h1>🍜 港式餐廳</h1><div class="sub">手機掃碼點餐 · 無需下載 App</div></div><div class="table" id="tableTag">載入中</div></div></header>
+<main id="app"><div class="card">正在載入餐牌…</div></main>
+<div class="fixed" id="fixed" hidden><div class="fixedin"><div><div class="sub" id="cartCount">0 件餐點</div><div class="total" id="cartTotal">$0</div></div><button class="primary" id="viewCart">查看購物車</button></div></div>
+<script>
+const token=new URLSearchParams(location.search).get('t')||'';
+const app=document.getElementById('app'),fixed=document.getElementById('fixed');
+let cfg=null,cat='',cart=[],active=null,sending=false,success=null,error='';
+const money=n=>'$'+(Math.round(n*10)/10).toFixed(1).replace(/\.0$/,'');
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const getPrice=m=>Number(m.p||0);
+async function request(path,body){const r=await fetch('/api/public/'+path,{method:body?'POST':'GET',headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'暫時未能連接，請稍後再試');return j}
+async function init(){if(!token){app.innerHTML='<div class="card error">QR Code 無效，請向店員查詢。</div>';return}try{cfg=await request('menu?token='+encodeURIComponent(token));cat=(cfg.cats||[])[0]||'';document.getElementById('tableTag').textContent='枱號 '+cfg.table;render()}catch(e){app.innerHTML='<div class="card error">'+esc(e.message)+'</div>';document.getElementById('tableTag').textContent='無效 QR'}}
+function total(){const sub=cart.reduce((a,x)=>a+x.price*x.q,0),svc=Math.round(sub)/10;return{sub,svc,total:Math.round((sub+svc)*10)/10}}
+function render(){if(success){fixed.hidden=true;app.innerHTML='<div class="card success"><div class="tick">✓</div><h2>落單成功！</h2><div class="total">訂單 #'+esc(success.no)+'</div><p>枱號 '+esc(cfg.table)+' · 已送到廚房準備</p><p class="muted">請稍候，付款時到收銀處結帳。</p><button id="newOrder">繼續加單</button></div>';return}
+const cats=(cfg.cats||[]).filter(c=>(cfg.menu||[]).some(m=>m.c===c&&!m.off));
+const menu=(cfg.menu||[]).filter(m=>m.c===cat&&!m.off);
+app.innerHTML='<div class="sub">請選擇餐點及數量。確認後訂單會直接送到廚房。</div><div class="cats">'+cats.map(c=>'<button data-cat="'+esc(c)+'" class="'+(c===cat?'active':'')+'">'+esc(c)+'</button>').join('')+'</div><div class="grid">'+menu.map(m=>'<div class="item"><h3>'+esc(m.n)+'</h3><div class="sub">'+(m.opts&&m.opts.length?m.opts.length+' 組可選項目':'')+'</div><div class="price">'+money(getPrice(m))+'</div><button data-add="'+esc(m.id)+'" class="primary">選擇餐點</button></div>').join('')+'</div>'+(menu.length?'':'<div class="card muted">此分類暫時沒有供應餐點。</div>')+(cart.length?'<div class="card" id="cartCard"><b>你的購物車</b>'+cart.map((x,i)=>'<div class="cartline"><div><b>'+esc(x.n)+'</b><div class="sub">'+esc(x.choiceNames.concat(x.notes).join('、'))+'</div><div class="sub">'+money(x.price*x.q)+'</div></div><div class="qty"><button data-dec="'+i+'">−</button>'+x.q+'<button data-inc="'+i+'">＋</button></div></div>').join('')+'<div class="cartline"><span>小計</span><b>'+money(total().sub)+'</b></div><div class="cartline"><span>服務費（10%）</span><b>'+money(total().svc)+'</b></div><div class="cartline total"><span>合計</span><b>'+money(total().total)+'</b></div><p class="sub">付款請於用餐後到收銀處處理。</p><button class="primary" id="submitOrder" '+(sending?'disabled':'')+'>'+(sending?'送出中…':'確認下單，直接送廚房')+'</button>'+(error?'<p class="error">'+esc(error)+'</p>':'')+'</div>':'');
+fixed.hidden=!cart.length;document.getElementById('cartCount').textContent=cart.reduce((a,x)=>a+x.q,0)+' 件餐點';document.getElementById('cartTotal').textContent=money(total().total);
+if(active)renderSheet()}
+function renderSheet(){const m=active;let html='<div class="overlay" id="overlay"><div class="sheet"><h2>'+esc(m.n)+'</h2><div class="sub">'+money(getPrice(m))+'</div>';
+(m.opts||[]).forEach((g,gi)=>{html+='<div class="group"><b>'+esc(g.g)+(g.req?'（必選）':'（可選）')+'</b>'+(g.ch||[]).map((c,ci)=>'<div class="choice"><label><input type="'+(g.m?'checkbox':'radio')+'" name="group'+gi+'" value="'+ci+'"> '+esc(c.n)+'</label><span class="sub">'+(Number(c.p)>0?'+'+money(c.p):'')+'</span></div>').join('')+'</div>'});
+html+='<div class="group"><b>餐點備註</b><div class="notes">'+(cfg.notes||[]).map(n=>'<label><input type="checkbox" name="note" value="'+esc(n)+'"> '+esc(n)+'</label>').join('')+'</div></div><div class="group"><b>數量</b><input id="itemQty" type="number" min="1" max="20" value="1" style="width:100%;padding:10px;border:1px solid #ddd;border-radius:9px"></div><div class="row"><button id="addToCart" class="primary">加入購物車</button><button id="closeSheet">取消</button></div></div></div>';
+document.getElementById('sheetMount')?.remove();const mount=document.createElement('div');mount.id='sheetMount';mount.innerHTML=html;document.body.appendChild(mount)}
+function closeSheet(){active=null;document.getElementById('sheetMount')?.remove()}
+function addActive(){const choices=[],choiceNames=[];for(let gi=0;gi<(active.opts||[]).length;gi++){const g=active.opts[gi],nodes=[...document.querySelectorAll('[name="group'+gi+'"]:checked')],indexes=nodes.map(n=>Number(n.value));if(g.req&&!indexes.length){alert('請選擇：'+g.g);return}if(!g.m&&indexes.length>1){alert('每組只可選一項：'+g.g);return}choices.push(indexes);indexes.forEach(ix=>choiceNames.push(g.ch[ix].n))}
+const qty=Math.max(1,Math.min(20,parseInt(document.getElementById('itemQty').value)||1)),notes=[...document.querySelectorAll('[name="note"]:checked')].map(n=>n.value);let price=getPrice(active);choices.forEach((indexes,gi)=>indexes.forEach(ix=>{price+=Number(active.opts[gi].ch[ix].p||0)}));
+cart.push({id:active.id,n:active.n,q:qty,choices,choiceNames,notes,price});closeSheet();error='';render()}
+async function submit(){if(sending||!cart.length)return;sending=true;error='';render();try{const result=await request('orders',{token,items:cart.map(x=>({id:x.id,q:x.q,choices:x.choices,notes:x.notes}))});success=result;cart=[];render()}catch(e){error=e.message;sending=false;render()}}
+document.addEventListener('click',e=>{const t=e.target;if(t.dataset.cat){cat=t.dataset.cat;render()}else if(t.dataset.add){active=cfg.menu.find(m=>String(m.id)===t.dataset.add);renderSheet()}else if(t.id==='closeSheet'||t.id==='overlay'){closeSheet()}else if(t.id==='addToCart'){addActive()}else if(t.dataset.inc!==undefined){cart[Number(t.dataset.inc)].q++;render()}else if(t.dataset.dec!==undefined){const i=Number(t.dataset.dec);if(--cart[i].q<1)cart.splice(i,1);render()}else if(t.id==='submitOrder'){submit()}else if(t.id==='viewCart'){document.getElementById('cartCard')?.scrollIntoView({behavior:'smooth'})}else if(t.id==='newOrder'){success=null;sending=false;error='';render()}});
+init();
+</script>
+</body></html>
