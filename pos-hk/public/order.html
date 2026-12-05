@@ -19,7 +19,7 @@ button{font:inherit;border:1px solid var(--line);border-radius:10px;padding:10px
 </style>
 </head>
 <body>
-<header><div class="top"><div><h1>🍜 港式餐廳</h1><div class="sub">手機掃碼點餐 · 無需下載 App</div></div><div class="table" id="tableTag">載入中</div></div></header>
+<header><div class="top"><div><h1 id="brandTitle">🍜 餐廳</h1><div class="sub">手機掃碼點餐 · 無需下載 App</div></div><div class="table" id="tableTag">載入中</div></div></header>
 <main id="app"><div class="card">正在載入餐牌…</div></main>
 <div class="fixed" id="fixed" hidden><div class="fixedin"><div><div class="sub" id="cartCount">0 件餐點</div><div class="total" id="cartTotal">$0</div></div><button class="primary" id="viewCart">查看購物車</button></div></div>
 <script>
@@ -30,7 +30,7 @@ const money=n=>'$'+(Math.round(n*10)/10).toFixed(1).replace(/\.0$/,'');
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const getPrice=m=>Number(m.p||0);
 async function request(path,body){const r=await fetch('/api/public/'+path,{method:body?'POST':'GET',headers:body?{'content-type':'application/json'}:{},body:body?JSON.stringify(body):undefined,credentials:'same-origin'});const j=await r.json().catch(()=>({}));if(!r.ok){const e=new Error(j.error||'暫時未能連接，請稍後再試');e.status=r.status;throw e}return j}
-async function init(){if(!token){app.innerHTML='<div class="card error">QR Code 無效，請向店員查詢。</div>';return}try{cfg=await request('menu?token='+encodeURIComponent(token));cat=(cfg.cats||[])[0]||'';document.getElementById('tableTag').textContent='枱號 '+cfg.table;render()}catch(e){app.innerHTML='<div class="card error">'+esc(e.message)+'</div>';document.getElementById('tableTag').textContent='無效 QR'}}
+async function init(){if(!token){app.innerHTML='<div class="card error">QR Code 無效，請向店員查詢。</div>';return}try{cfg=await request('menu?token='+encodeURIComponent(token));cat=(cfg.cats||[])[0]||'';document.getElementById('tableTag').textContent='枱號 '+cfg.table;document.getElementById('brandTitle').textContent='🍜 '+(cfg.brandName||'餐廳');document.title=(cfg.brandName||'餐廳')+' · 自助點餐';render()}catch(e){app.innerHTML='<div class="card error">'+esc(e.message)+'</div>';document.getElementById('tableTag').textContent='無效 QR'}}
 function total(){const sub=cart.reduce((a,x)=>a+x.price*x.q,0),svc=Math.round(sub)/10;return{sub,svc,total:Math.round((sub+svc)*10)/10}}
 function render(){if(success){fixed.hidden=true;app.innerHTML='<div class="card success"><div class="tick">✓</div><h2>落單成功！</h2><div class="total">訂單 #'+esc(success.no)+'</div><p>枱號 '+esc(cfg.table)+' · 已送到廚房準備</p><p class="muted">請稍候，付款時到收銀處結帳。</p><button id="newOrder">繼續加單</button></div>';return}
 const cats=(cfg.cats||[]).filter(c=>(cfg.menu||[]).some(m=>m.c===c&&!m.off));
