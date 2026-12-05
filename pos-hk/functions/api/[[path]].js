@@ -466,67 +466,16 @@ export async function onRequest(ctx) {
       }
     }
 
-    // Manager QR security controls and recent security events.
-    if (seg[0] === 'qr-security') {
-      need(staff, 'manager');
-      await DB.prepare(`CREATE TABLE IF NOT EXISTS qr_security_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL, table_name TEXT NOT NULL,
-        created_at INTEGER NOT NULL, status TEXT NOT NULL, detail TEXT DEFAULT '',
-        request_id TEXT UNIQUE, fingerprint TEXT, order_id INTEGER
-      )`).run();
-      if (method === 'GET') {
-        const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_security'").first();
-        const settings = row ? JSON.parse(row.v) : { paused: false };
-        const events = (await DB.prepare("SELECT id,table_name,created_at,status,detail FROM qr_security_events WHERE status!='accepted' ORDER BY id DESC LIMIT 30").all()).results;
-        return json({ settings, events });
-      }
-      if (method === 'PATCH') {
-        const settings = { paused: !!body.paused };
-        await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_security',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
-          .bind(JSON.stringify(settings), now, staff.name).run();
-        await audit(DB, staff.name, 'qr_security_pause', settings.paused ? '全店暫停 QR 點餐' : '恢復全店 QR 點餐');
-        return json({ settings });
-      }
+    // Manager QR security controls, isolated by branch.
+    if(seg[0]==='qr-security'){need(staff,'manager');if(method==='GET'){const row=await tenantGet(DB,branchId,'qr_security'),settings=row?JSON.parse(row.v):{paused:false};const events=(await DB.prepare("SELECT id,table_name,created_at,status,detail FROM tenant_qr_security_events WHERE branch_id=? AND status!='accepted' ORDER BY id DESC LIMIT 30").bind(branchId).all()).results;return json({settings,events})}if(method==='PATCH'){const settings={paused:!!body.paused};await tenantPut(DB,orgId,branchId,'qr_security',settings,now,staff.name);await branchAudit(staff.name,'qr_security_pause',settings.paused?'全店暫停 QR 點餐':'恢復全店 QR 點餐');return json({settings})}}
+    // Branch-specific QR table management.
+    if(seg[0]==='qr-tables'){
+      need(staff,'manager');
+      if(!seg[1]&&method==='GET')return json({tables:(await DB.prepare('SELECT table_name AS table,token,active,created_at AS createdAt FROM qr_tables WHERE branch_id=? ORDER BY id').bind(branchId).all()).results});
+      if(!seg[1]&&method==='POST'){const table=String(body.table||'').trim().slice(0,12);if(!/^[\\p{L}\\p{N}-]{1,12}$/u.test(table))bad('枱號只可使用中英文、數字或連字號（最多 12 字）');const count=(await DB.prepare('SELECT COUNT(*) AS n FROM qr_tables WHERE branch_id=?').bind(branchId).first()).n;if(count>=100)bad('最多可建立 100 張枱號 QR Code');const token=b64u(crypto.getRandomValues(new Uint8Array(24)).buffer);try{await DB.prepare('INSERT INTO qr_tables(org_id,branch_id,table_name,token,active,created_at) VALUES(?,?,?,?,1,?)').bind(orgId,branchId,table,token,now).run()}catch{bad('呢個枱號已經有 QR Code',409)}await branchAudit(staff.name,'qr_table_add',table);return json({table,token,active:true})}
+      if(seg[1]&&method==='PATCH'){const t=await DB.prepare('SELECT table_name FROM qr_tables WHERE token=? AND branch_id=?').bind(seg[1],branchId).first();if(!t)bad('搵唔到 QR Code',404);await DB.prepare('UPDATE qr_tables SET active=? WHERE token=? AND branch_id=?').bind(body.active?1:0,seg[1],branchId).run();await branchAudit(staff.name,'qr_table_edit',t.table_name+(body.active?' 啟用':' 停用'));return json({table:t.table_name,active:!!body.active})}
+      if(seg[1]&&method==='DELETE'){const t=await DB.prepare('SELECT table_name FROM qr_tables WHERE token=? AND branch_id=?').bind(seg[1],branchId).first();if(!t)bad('搵唔到 QR Code',404);await DB.prepare('DELETE FROM qr_tables WHERE token=? AND branch_id=?').bind(seg[1],branchId).run();await branchAudit(staff.name,'qr_table_remove',t.table_name+' 移除 QR');return json({ok:true,table:t.table_name})}
     }
-
-    // QR table management
-    if (seg[0] === 'qr-tables') {
-      need(staff, 'manager');
-      const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_tables'").first();
-      const tables = row ? JSON.parse(row.v) : [];
-      if (!seg[1] && method === 'GET') return json({ tables });
-      if (!seg[1] && method === 'POST') {
-        const table = String(body.table || '').trim().slice(0,12);
-        if (!/^[\p{L}\p{N}-]{1,12}$/u.test(table)) bad('枱號只可使用中英文、數字或連字號（最多 12 字）');
-        if (tables.length >= 100) bad('最多可建立 100 張枱號 QR Code');
-        if (tables.some((x) => x.table === table)) bad('呢個枱號已經有 QR Code');
-        const token = b64u(crypto.getRandomValues(new Uint8Array(24)).buffer);
-        tables.push({ table, token, active: true, createdAt: now });
-        await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_tables',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
-          .bind(JSON.stringify(tables), now, staff.name).run();
-        await audit(DB, staff.name, 'qr_table_add', table);
-        return json({ table, token, active: true });
-      }
-      if (seg[1] && method === 'PATCH') {
-        const target = tables.find((x) => x.token === seg[1]);
-        if (!target) bad('搵唔到 QR Code',404);
-        target.active = !!body.active;
-        await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_tables',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
-          .bind(JSON.stringify(tables), now, staff.name).run();
-        await audit(DB, staff.name, 'qr_table_edit', target.table + (target.active?' 啟用':' 停用'));
-        return json({ table: target.table, active: target.active });
-      }
-      if (seg[1] && method === 'DELETE') {
-        const index = tables.findIndex((x) => x.token === seg[1]);
-        if (index < 0) bad('搵唔到 QR Code',404);
-        const [removed] = tables.splice(index, 1);
-        await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_tables',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
-          .bind(JSON.stringify(tables), now, staff.name).run();
-        await audit(DB, staff.name, 'qr_table_remove', removed.table + ' 移除 QR');
-        return json({ ok: true, table: removed.table });
-      }
-    }
-
     // config documents (menu / stock / cash)
     if (seg[0] === 'cfg' && seg[1] && method === 'PUT') {
       const k = seg[1];
@@ -540,7 +489,7 @@ export async function onRequest(ctx) {
       if (k === 'cash' && body.hist.length > 400) body.hist = body.hist.slice(0, 400);
       const text = JSON.stringify(body);
       if (text.length > 900000) bad('資料太大', 413);
-      await DB.prepare('INSERT INTO kv(k,v,u,who) VALUES(?,?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who').bind(k, text, now, staff.name).run();
+      await tenantPut(DB,orgId,branchId,k,body,now,staff.name);
       if (k !== 'cash') await audit(DB, staff.name, 'cfg_' + k, '更新');
       return json({ ok: true });
     }
@@ -549,20 +498,19 @@ export async function onRequest(ctx) {
     if (seg[0] === 'staff') {
       need(staff, 'manager');
       if (!seg[1] && method === 'GET')
-        return json({ staff: (await DB.prepare('SELECT id,name,role,active,created_at FROM staff ORDER BY active DESC,role,name').all()).results });
+        return json({staff:(await DB.prepare('SELECT id,name,role,active,created_at FROM staff WHERE branch_id=? ORDER BY active DESC,role,name').bind(branchId).all()).results});
       if (!seg[1] && method === 'POST') {
         if (!validName(body.name) || !validPin(body.pin) || !ROLES.includes(body.role)) bad('名稱 1–20 字、PIN 4–8 位數字、角色要揀');
         const salt = newSalt();
         try {
-          await DB.prepare('INSERT INTO staff(name,role,pin_hash,salt,created_at) VALUES(?,?,?,?,?)')
-            .bind(body.name.trim(), body.role, await hashPin(body.pin, salt), salt, now).run();
+          await DB.prepare('INSERT INTO staff(name,role,pin_hash,salt,created_at,org_id,branch_id) VALUES(?,?,?,?,?,?,?)').bind(body.name.trim(),body.role,await hashPin(body.pin,salt),salt,now,orgId,branchId).run();
         } catch { bad('已經有同名員工', 409); }
         await audit(DB, staff.name, 'staff_add', `${body.name.trim()} (${body.role})`);
         return json({ ok: true });
       }
       const id = Number(seg[1]);
       if (id && method === 'PATCH') {
-        const t = await DB.prepare('SELECT * FROM staff WHERE id=?').bind(id).first();
+        const t=await DB.prepare('SELECT * FROM staff WHERE id=? AND branch_id=?').bind(id,branchId).first();
         if (!t) bad('搵唔到員工', 404);
         const newRole = body.role ?? t.role, newActive = body.active ?? !!t.active;
         if (!ROLES.includes(newRole)) bad('角色唔啱');
@@ -588,20 +536,19 @@ export async function onRequest(ctx) {
     }
     if (seg[0] === 'audit' && method === 'GET') {
       need(staff, 'manager');
-      return json({ audit: (await DB.prepare('SELECT t,staff,action,detail FROM audit ORDER BY id DESC LIMIT 100').all()).results });
+      return json({audit:(await DB.prepare('SELECT t,staff,action,detail FROM audit WHERE branch_id=? ORDER BY id DESC LIMIT 100').bind(branchId).all()).results});
     }
     if (seg[0] === 'backups') {
       need(staff, 'manager');
       if (!seg[1] && method === 'GET')
-        return json({ backups: (await DB.prepare('SELECT day,t FROM backups ORDER BY day DESC').all()).results });
+        return json({backups:(await DB.prepare('SELECT day,t FROM tenant_backups WHERE branch_id=? ORDER BY day DESC').bind(branchId).all()).results});
       if (seg[1] === 'restore' && method === 'POST') {
-        const b = await DB.prepare('SELECT data FROM backups WHERE day=?').bind(String(body.day)).first();
+        const b=await DB.prepare('SELECT data FROM tenant_backups WHERE branch_id=? AND day=?').bind(branchId,String(body.day)).first();
         if (!b) bad('搵唔到備份', 404);
         const snap = JSON.parse(b.data);
         for (const k of Object.keys(snap)) {
           if (!CFG[k]) continue;
-          await DB.prepare('INSERT INTO kv(k,v,u,who) VALUES(?,?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who')
-            .bind(k, JSON.stringify(snap[k]), now, staff.name).run();
+          await tenantPut(DB,orgId,branchId,k,snap[k],now,staff.name);
         }
         await audit(DB, staff.name, 'restore', body.day);
         return json({ ok: true });
@@ -609,9 +556,7 @@ export async function onRequest(ctx) {
     }
     if (seg[0] === 'backup.json' && method === 'GET') {
       need(staff, 'manager');
-      const kv = (await DB.prepare('SELECT k,v FROM kv').all()).results;
-      const cfg = {}; kv.forEach((r) => { cfg[r.k] = JSON.parse(r.v); });
-      const orders = (await DB.prepare('SELECT id,t,data FROM orders ORDER BY t').all()).results.map(rowToOrder);
+      const kv=(await DB.prepare('SELECT k,v FROM tenant_kv WHERE branch_id=?').bind(branchId).all()).results;const cfg={};kv.forEach(r=>cfg[r.k]=JSON.parse(r.v));const orders=(await DB.prepare('SELECT id,t,data FROM orders WHERE branch_id=? ORDER BY t').bind(branchId).all()).results.map(rowToOrder);
       return json({ v: 2, exportedAt: now, cfg, orders });
     }
 
