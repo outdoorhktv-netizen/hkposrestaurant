@@ -1,0 +1,13 @@
+{
+  "name": "hk-pos",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler pages dev public",
+    "db:local": "wrangler d1 migrations apply hk-pos --local",
+    "db:remote": "wrangler d1 migrations apply hk-pos --remote",
+    "deploy": "wrangler pages deploy public"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}

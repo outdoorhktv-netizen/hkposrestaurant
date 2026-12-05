@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="zh-HK"><head><meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>港式餐廳 POS</title>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#f6f4ef;--sf:#fff;--tx:#1d1b18;--mu:#7a746a;--ac:#c8102e;--ac2:#fbe9ec;--bd:#e3ded3}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#151311;--sf:#211f1c;--tx:#f1ede6;--mu:#9b948a;--ac:#ff5a6e;--ac2:#3a1f24;--bd:#34312c}}
+:root[data-theme=dark]{--bg:#151311;--sf:#211f1c;--tx:#f1ede6;--mu:#9b948a;--ac:#ff5a6e;--ac2:#3a1f24;--bd:#34312c}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 "Noto Sans HK","PingFang HK","Microsoft JhengHei",system-ui,sans-serif}
+button{font:inherit;color:inherit;background:var(--sf);border:1px solid var(--bd);border-radius:10px;padding:10px 14px;cursor:pointer}
+button.on,button.pri{background:var(--ac);border-color:var(--ac);color:#fff}
+header{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--bd);flex-wrap:wrap}
+header b{font-size:17px;margin-right:auto}
+main{padding:14px;max-width:1100px;margin:auto}
+.g2{display:grid;grid-template-columns:1fr 340px;gap:14px}
+@media(max-width:760px){.g2{grid-template-columns:1fr}}
+.card{background:var(--sf);border:1px solid var(--bd);border-radius:14px;padding:12px}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.items{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
+.items button{text-align:left;min-height:68px}
+.items small,.mu{color:var(--mu)}
+.line{border-bottom:1px solid var(--bd);padding:8px 0}
+.line .t{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.q button{padding:2px 10px}
+.chip{padding:3px 8px;font-size:12px;border-radius:99px;margin:4px 4px 0 0}
+.sum{display:flex;justify-content:space-between;padding:3px 0}
+.big{font-size:20px;font-weight:700}
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:14px;z-index:5}
+.ov .card{width:100%;max-width:420px;max-height:90vh;overflow:auto}
+input,textarea{font:inherit;width:100%;padding:10px;border-radius:10px;border:1px solid var(--bd);background:var(--bg);color:var(--tx)}
+.rc{font-family:ui-monospace,Menlo,monospace;font-size:13px;white-space:pre-wrap}
+.done{opacity:.55}
+select{font:inherit;background:var(--bg);color:var(--tx);border:1px solid var(--bd)}
+</style></head>
+<body>
+<header><b>🍜 港式餐廳 POS</b><small id="sy" class="mu"></small><span id="nav"></span></header>
+<main id="app"></main>
+<script>
+const LS={getItem:k=>k==='hkpos.tab'?localStorage.getItem(k):null,setItem:(k,v)=>{if(k==='hkpos.tab')localStorage.setItem(k,v)}};
+const DR={g:'配飲品',req:false,m:false,ch:[{n:'熱奶茶',p:0},{n:'凍奶茶',p:3},{n:'凍檸茶',p:3}]},AD={g:'加料',req:false,m:true,ch:[{n:'加蛋',p:5,rec:[{n:'雞蛋',a:1}]},{n:'加腸',p:6,rec:[{n:'腸',a:1}]}]};
+const DEF=[
+{id:1,c:'麵飯',n:'火腿通粉',p:38,opts:[DR,AD],rec:[{n:'通粉',a:1},{n:'火腿',a:2}]},{id:2,c:'麵飯',n:'餐蛋麵',p:38,opts:[DR,AD],rec:[{n:'麵',a:1},{n:'雞蛋',a:1}]},{id:3,c:'麵飯',n:'沙嗲牛肉麵',p:46},{id:4,c:'麵飯',n:'瑞士汁雞翼飯',p:52},
+{id:5,c:'多士小食',n:'西多士',p:32},{id:6,c:'多士小食',n:'菠蘿油',p:20},{id:7,c:'多士小食',n:'蛋撻',p:12},{id:8,c:'多士小食',n:'煎雙蛋',p:18},
+{id:9,c:'飲品',n:'凍檸茶',p:22},{id:10,c:'飲品',n:'熱奶茶',p:20},{id:11,c:'飲品',n:'鴛鴦',p:22},{id:12,c:'飲品',n:'凍檸樂',p:22},{id:13,c:'套餐',n:'午餐A',p:58,sch:{f:'11:30',t:'14:30',d:[1,2,3,4,5]},opts:[{g:'主食',req:true,m:false,ch:[{n:'火腿通粉',p:0},{n:'餐蛋麵',p:0},{n:'沙喲牛肉麵',p:8}]},{g:'飲品',req:true,m:false,ch:[{n:'熱奶茶',p:0},{n:'凍檸茶',p:3},{n:'鵛鴦',p:2}]}]},{id:14,c:'套餐',n:'下午茶餐',p:38,sch:{f:'14:30',t:'17:30',d:[]},opts:[{g:'小食',req:true,m:false,ch:[{n:'西多士',p:0},{n:'菠蘿油',p:0},{n:'蛋撻',p:0}]},{g:'飲品',req:true,m:false,ch:[{n:'熱奶茶',p:0},{n:'凍檸茶',p:3},{n:'鵛鴦',p:2}]}]}];
+let MENU=DEF.map(x=>({...x})),CATS=[...new Set(DEF.map(m=>m.c))],NOTES=['走冰','少甜','走糖','少冰','加辣','走蔥'];
+try{const m=JSON.parse(LS.getItem('hkpos.menu')||'null');if(m){MENU=m.menu;CATS=m.cats;NOTES=m.notes}}catch(e){}
+const saveM=()=>{try{LS.setItem('hkpos.menu',JSON.stringify({menu:MENU,cats:CATS,notes:NOTES}))}catch(e){}wCfg('menu',{menu:MENU,cats:CATS,notes:NOTES})};
+const TBL=['1','2','3','4','5','6','7','8','外賣'],PAY=['現金','八達通','FPS','PayMe','支付寶HK','微信支付HK','信用卡'];
+const S={tab:'pos',cat:CATS[0],table:'1',svc:true,cart:[],pay:null,rcpt:null,sure:0,orders:[]};
+try{S.orders=JSON.parse(LS.getItem('hkpos.orders')||'[]')}catch(e){}
+const save=()=>{try{LS.setItem('hkpos.orders',JSON.stringify(S.orders))}catch(e){}};
+const $=n=>'$'+(Math.round(n*10)/10).toString();
+const sameDay=o=>new Date(o.t).toDateString()==new Date().toDateString();
+const calc=()=>{const sub=S.cart.reduce((s,l)=>s+l.p*l.q,0),sv=S.svc&&S.table!=='外賣'?Math.round(sub)/10:0;return{sub,sv,total:sub+sv}};
+const cl=s=>s.replace(/[<>&"'`]/g,'').trim();
+let STK=[{n:'通粉',u:'份',q:50,min:10},{n:'麵',u:'份',q:50,min:10},{n:'火腿',u:'片',q:100,min:20},{n:'雞蛋',u:'隻',q:60,min:12},{n:'腸',u:'條',q:40,min:10}],AUTO=false;
+try{const s=JSON.parse(LS.getItem('hkpos.stock')||'null');if(s){STK=s.stk;AUTO=s.auto}}catch(e){}
+let STKB=STK.map(s=>({n:s.n,u:s.u,q:s.q,min:s.min,bt:s.bt||0}));
+const saveS=()=>{try{LS.setItem('hkpos.stock',JSON.stringify({stk:STKB,auto:AUTO}))}catch(e){}wCfg('stock',{stk:STKB,auto:AUTO})};
+const pr=t=>t.split(/[,，、\n]/).map(x=>x.trim()).filter(Boolean).map(x=>{const r=x.match(/^(.+?)\s*\*\s*(\d+(?:\.\d+)?)$/);return r?{n:r[1],a:parseFloat(r[2])}:null}).filter(Boolean);
+const recT=r=>r.map(x=>x.n+'*'+x.a).join('、');
+const chE=c=>chT(c)+(c.rec&&c.rec.length?' {'+c.rec.map(r=>r.n+'*'+r.a).join(',')+'}':'');
+const short=m=>AUTO&&(m.rec||[]).some(r=>{const s=STK.find(x=>x.n===r.n);return s&&s.q<r.a});
+const dec=(r,q)=>{const s=STK.find(x=>x.n===r.n);if(s)s.q=Math.round((s.q-r.a*q)*100)/100};
+const ded=ls=>{const m={};ls.forEach(l=>{const mm=MENU.find(x=>x.id===l.id),add=r=>{m[r.n]=(m[r.n]||0)+r.a*l.q};(mm&&mm.rec||[]).forEach(add);(l.ch||[]).forEach(c=>((c.rec&&c.rec.length?c.rec:(MENU.find(x=>x.n===c.n)||{}).rec)||[]).forEach(add))});return Object.entries(m).map(([n,a])=>({n,a:Math.round(a*100)/100}))};
+const derive=()=>{STK=STKB.map(b=>{let q=b.q;S.orders.forEach(o=>{(o.dd||[]).forEach(r=>{if(r.n!==b.n)return;if(o.t>(b.bt||0))q-=r.a;if(o.void&&o.vs&&o.vt>(b.bt||0))q+=r.a})});return{...b,q:Math.round(q*100)/100}})};
+let C={cur:null,hist:[]};S.cnt={};
+try{const c=JSON.parse(LS.getItem('hkpos.cash')||'null');if(c)C=c}catch(e){}
+const saveC=()=>{try{LS.setItem('hkpos.cash',JSON.stringify(C))}catch(e){}wCfg('cash',C)};
+const DN=[1000,500,100,50,20,10,5,2,1,0.5],tm=t=>new Date(t).toLocaleTimeString('zh-HK',{hour:'2-digit',minute:'2-digit'});
+const cntT=()=>Math.round(Object.entries(S.cnt).reduce((s,[d,n])=>s+d*(parseInt(n)||0),0)*10)/10;
+const difT=d=>d===0?'✓ 啟數':(d>0?'多 ':'少 ')+$(Math.abs(d));
+const calcSh=(sh,to)=>{const os=S.orders.filter(o=>o.t>=sh.open&&o.t<=to),cs=os.filter(o=>!o.void&&o.pay==='現金').reduce((s,o)=>s+o.total,0),mv=sh.mv.reduce((s,m)=>s+m.a,0);return{os,cs,mv,exp:Math.round((sh.float+cs+mv)*10)/10}};
+const mvAdd=sg=>{const a=parseFloat(document.getElementById('ma').value),r=cl(document.getElementById('mr').value);if(!(a>0))return;C.cur.mv.push({t:Date.now(),a:sg*a,r:r||(sg>0?'放入':'取出')});saveC()};
+document.addEventListener('input',e=>{const d=e.target.dataset.d;if(d===undefined)return;S.cnt[d]=e.target.value;const t=cntT(),x=Math.round((t-calcSh(C.cur,Date.now()).exp)*10)/10,f=document.getElementById('dif');document.getElementById('cnt').textContent=$(t);f.textContent=difT(x);f.style.color=x?'var(--ac)':'inherit'});
+function cashPg(){const sh=C.cur;let h='';
+if(!sh)h=`<div class="card" style="margin-bottom:10px"><b>開鋪</b><p class="mu">輸入錢箱入面嘅開鋪零錢</p><div class="row"><input id="cf" type="number" inputmode="decimal" placeholder="開鋪零錢 (HK$)" style="flex:1;width:auto">${btn('copen','','開鋪',1,'pri')}</div></div>`;
+else{const c=calcSh(sh,Date.now()),pm={};c.os.filter(o=>!o.void&&o.pay!=='現金').forEach(o=>pm[o.pay]=(pm[o.pay]||0)+o.total);const t=cntT(),d=Math.round((t-c.exp)*10)/10;
+h=`<div class="card" style="margin-bottom:10px"><div class="mu">開鋪 ${tm(sh.open)}</div>
+<div class="sum"><span>開鋪零錢</span><span>${$(sh.float)}</span></div>
+<div class="sum"><span>現金銷售</span><span>${$(c.cs)}</span></div>
+<div class="sum"><span>現金出入</span><span>${$(c.mv)}</span></div>
+<div class="sum big"><span>系統應有現金</span><span>${$(c.exp)}</span></div>
+${Object.entries(pm).map(([k,v])=>`<div class="sum mu"><span>${k}(非現金)</span><span>${$(v)}</span></div>`).join('')}</div>
+<div class="card" style="margin-bottom:10px"><b>現金出入</b>
+${sh.mv.map(m=>`<div class="sum"><span>${tm(m.t)} ${m.r}</span><span>${m.a>0?'+':''}${$(m.a)}</span></div>`).join('')}
+<div class="row" style="margin-top:8px"><input id="ma" type="number" inputmode="decimal" placeholder="金額" style="flex:1;width:auto"><input id="mr" placeholder="原因(買餐/找換)" style="flex:2;width:auto"></div>
+<div class="row">${btn('mvin','','+ 放入')}${btn('mvout','','− 取出')}</div></div>
+<div class="card"><b>收鋪點算</b><p class="mu" style="margin:4px 0">輸入每款銀碼嘅數量</p>
+<div class="items" style="grid-template-columns:repeat(auto-fill,minmax(100px,1fr))">${DN.map(x=>`<label>$${x}<input data-d="${x}" type="number" inputmode="numeric" value="${S.cnt[x]||''}"></label>`).join('')}</div>
+<div class="sum" style="margin-top:10px"><span>點算總數</span><b id="cnt">${$(t)}</b></div>
+<div class="sum big"><span>差額</span><span id="dif" style="color:${d?'var(--ac)':'inherit'}">${difT(d)}</span></div>
+<input id="cn" placeholder="備註(選填)" style="margin:8px 0">${btn('cclose','',S.sd==='cc'?'確定收鋪?':'收鋪',S.sd==='cc')}</div>`}
+h+=`<div class="card" style="margin-top:10px"><b>過往對數紀錄</b>${C.hist.slice(0,10).map(s=>`<div class="line"><div class="sum"><span>${new Date(s.open).toLocaleDateString('zh-HK')} ${tm(s.open)}–${tm(s.close)}</span><span style="color:${s.diff?'var(--ac)':'inherit'}">${difT(s.diff)}</span></div><div class="mu" style="font-size:12px">營業額 ${$(s.tot)} · ${s.n}單 · 應有 ${$(s.exp)} · 點算 ${$(s.cnt)}${s.note?' · '+s.note:''}</div></div>`).join('')||'<p class="mu">暫無紀錄</p>'}</div>`;return h}
+const dk=t=>{const d=new Date(t);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+S.xf=dk(Date.now()).slice(0,8)+'01';S.xt=dk(Date.now());S.xm='';
+const rnd=x=>Math.round(x*10)/10,inR=t=>{const k=dk(t);return k>=S.xf&&k<=S.xt};
+const csv=rows=>'\uFEFF'+rows.map(r=>r.map(v=>{if(typeof v==='number')return v;v=String(v);if(/^[=+\-@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'}).join(',')).join('\r\n');
+const itT=o=>o.items.map(i=>i.n+'×'+i.q+((i.ch||[]).length||i.notes.length?'('+(i.ch||[]).map(c=>c.n).concat(i.notes).join('/')+')':'')).join('; ');
+const XP={
+orders:()=>[['單號','日期','時間','枱號','小計','服務費','總額','付款方式','狀態','作廢/退款原因','餐點'],...S.orders.filter(o=>inR(o.t)).sort((a,b)=>a.t-b.t).map(o=>[dk(o.t)+'-'+o.no,dk(o.t),new Date(o.t).toTimeString().slice(0,8),o.table,rnd(o.sub),rnd(o.sv),rnd(o.total),o.pay,o.void?'作廢/退款':'正常',o.vr||'',itT(o)])],
+sum:()=>{const m={};S.orders.filter(o=>inR(o.t)).forEach(o=>{const k=dk(o.t),r=m[k]=m[k]||{n:0,s:0,v:0,t:0,vn:0,va:0,pm:{}};if(o.void){r.vn++;r.va+=o.total}else{r.n++;r.s+=o.sub;r.v+=o.sv;r.t+=o.total;r.pm[o.pay]=(r.pm[o.pay]||0)+o.total}});
+const rows=Object.keys(m).sort().map(k=>{const r=m[k];return[k,r.n,rnd(r.s),rnd(r.v),rnd(r.t),r.vn,rnd(r.va),...PAY.map(p=>rnd(r.pm[p]||0))]});
+const hd=['日期','單數','小計','服務費','營業額','作廢單數','作廢金額',...PAY];
+if(!rows.length)return[hd];return[hd,...rows,['合計',...hd.slice(1).map((_,i)=>rnd(rows.reduce((s,r)=>s+r[i+1],0)))]]},
+shift:()=>[['日期','開鋪時間','收鋪時間','開鋪零錢','現金銷售','現金出入','應有現金','點算現金','差額','單數','營業額','備註'],...C.hist.filter(h=>inR(h.open)).slice().reverse().map(h=>[dk(h.open),tm(h.open),tm(h.close),h.float,rnd(h.cs),rnd(h.mv.reduce((s,m)=>s+m.a,0)),h.exp,h.cnt,h.diff,h.n,rnd(h.tot),h.note||''])]};
+const dlFile=(name,data,mime)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:mime}));a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)};
+const doX=async k=>{S.xm='';try{await loadRange(S.xf,S.xt);const rows=XP[k]();if(rows.length<2){S.xm='所選日期範圍內冇資料';render();return}dlFile(({orders:'訂單明細',sum:'營業額彙總',shift:'收鋪紀錄',items:'餐點銷量',opts:'選項銷量'})[k]+'_'+S.xf+'_'+S.xt+'.csv',csv(rows),'text/csv;charset=utf-8');S.xm='✓ 已匯出 '+(rows.length-1)+' 行'}catch(e){S.xm='匯出失敗:'+e.message}render()};
+document.addEventListener('input',e=>{if(e.target.id==='xf')S.xf=e.target.value;if(e.target.id==='xt')S.xt=e.target.value});
+const onSch=m=>{const s=m.sch;if(!s||!s.f||!s.t)return true;const d=new Date(),n=d.getHours()*60+d.getMinutes(),h=x=>{const[a,b]=x.split(':');return a*60+ +b},f=h(s.f),t=h(s.t);if(s.d&&s.d.length&&!s.d.includes(d.getDay()))return false;return f<=t?n>=f&&n<t:n>=f||n<t};
+setInterval(()=>{if(ME&&(S.tab==='pos'||S.tab==='kds')&&!S.pay&&!S.pick&&!S.rcpt&&!S.vo&&!S.ed)render()},30000);
+S.sy='';S.sm='';S.late=0;
+try{S.tab=LS.getItem('hkpos.tab')||'pos'}catch(e){}
+if(!['pos','orders','report','menu','stock','cash','kds','staff','set'].includes(S.tab))S.tab='pos';
+let ME=null,SETUP=false,SU=[],CUR=0,STAFF=[],AUD=[],BKL=[],TM=0;
+const TABS={manager:['pos','orders','report','menu','stock','cash','kds','staff','set'],cashier:['pos','orders','cash'],kitchen:['kds']};
+const TN={pos:'落單',orders:'訂單',report:'報表',menu:'菜單',stock:'庫存',cash:'收銀',kds:'廚房',staff:'員工',set:'設定'};
+const RN={manager:'店長',cashier:'收銀員',kitchen:'廚房'};
+const AL={login:'登入',login_fail:'登入失敗',void:'作廢/退款',void_pin_fail:'批准 PIN 錯誤',cfg_menu:'改菜單',cfg_stock:'改庫存',staff_add:'新增員工',staff_edit:'改員工',restore:'還原備份',setup:'初始設定'};
+const cp=x=>JSON.parse(JSON.stringify(x));
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const sr=()=>{const a=document.activeElement;if(S.ed||(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)))S.late=1;else render()};
+const fail=e=>{S.sy='⚠ '+((e&&e.message)||'同步失敗');sr()};
+const slim=o=>({...o,items:o.items.map(i=>({id:i.id,n:i.n,p:i.p,q:i.q,notes:i.notes||[],ch:(i.ch||[]).map(c=>({n:c.n,p:c.p}))}))});
+const stopPoll=()=>{clearTimeout(TM);TM=0};
+const api=async(m,p,b)=>{const r=await fetch('/api'+p,{method:m,credentials:'same-origin',headers:b?{'content-type':'application/json'}:{},body:b?JSON.stringify(b):undefined});let j={};try{j=await r.json()}catch(e){}
+if(r.status===401&&ME&&p!=='/me'){ME=null;stopPoll();S.orders=[];CUR=0;await loadMe();render()}
+if(!r.ok){const e=new Error(j.error||('錯誤 '+r.status));e.code=r.status;throw e}return j};
+const loadMe=async()=>{try{const j=await api('GET','/me');ME=j.me;SETUP=!!j.setup;SU=j.staff||[]}catch(e){ME=null;S.err='連唔到伺服器'}};
+const wCfg=(k,d)=>{if(!ME)return;return api('PUT','/cfg/'+k,cp(d)).catch(fail)};
+const loadStaff=async()=>{try{const[a,b]=await Promise.all([api('GET','/staff'),api('GET','/audit')]);STAFF=a.staff;AUD=b.audit}catch(e){}};
+const loadBk=async()=>{try{BKL=(await api('GET','/backups')).backups}catch(e){}};
+const loadRange=async(f,t)=>{const j=await api('GET','/orders?from='+f+'&to='+t);const m=new Map(S.orders.map(o=>[o.id,o]));j.orders.forEach(o=>m.set(o.id,o));S.orders=[...m.values()].sort((a,b)=>a.t-b.t)};
+const seedRoll=c=>{if(!c.menu)saveM();if(!c.stock)saveS();if(!c.cash)saveC();derive();STKB=STK.map(x=>({n:x.n,u:x.u,q:x.q,min:x.min,bt:Date.now()}));saveS()};
+const poll=async()=>{if(!ME)return;
+try{const j=await api('GET','/sync?since='+CUR),first=!CUR;CUR=Math.max(1,j.now-3000);
+const m=new Map(S.orders.map(o=>[o.id,o]));j.orders.forEach(o=>m.set(o.id,o));S.orders=[...m.values()].sort((a,b)=>a.t-b.t);
+const c=j.cfg||{};if(c.menu){MENU=c.menu.menu;CATS=c.menu.cats;NOTES=c.menu.notes}if(c.stock){STKB=c.stock.stk;AUTO=!!c.stock.auto}if(c.cash)C={cur:c.cash.cur||null,hist:c.cash.hist||[]};
+if(first&&ME.role==='manager')seedRoll(c);
+if(S.sy.startsWith('⚠'))S.sy='';
+if(ME.role==='manager'&&S.tab==='staff')await loadStaff();
+if(ME.role==='manager'&&S.tab==='set')await loadBk();
+sr()}catch(e){if(ME)fail(e)}
+if(ME){clearTimeout(TM);TM=setTimeout(poll,3000)}};
+const afterLogin=async j=>{ME=j.me;S.lg=null;S.err='';CUR=0;S.orders=[];S.cart=[];let t='pos';try{t=LS.getItem('hkpos.tab')||t}catch(e){}S.tab=TABS[ME.role].includes(t)?t:TABS[ME.role][0];render();poll()};
+const doLogin=async()=>{if(S.busy||S.lg.pin.length<4)return;S.busy=1;S.err='';try{await afterLogin(await api('POST','/login',{id:S.lg.id,pin:S.lg.pin}))}catch(e){S.err=e.message;if(S.lg)S.lg.pin=''}S.busy=0;render()};
+const doSetup=async()=>{const n=document.getElementById('sun').value,p=document.getElementById('sup').value;S.err='';try{await afterLogin(await api('POST','/setup',{name:n,pin:p}));SETUP=false}catch(e){S.err=e.message}render()};
+const doLogout=async()=>{try{await api('POST','/logout',{})}catch(e){}stopPoll();ME=null;S.orders=[];S.cart=[];S.pay=null;S.vo=null;CUR=0;await loadMe();render()};
+const boot=async()=>{await loadMe();render();if(ME)poll()};
+function loginPg(){
+if(SETUP)return `<div class="card" style="max-width:380px;margin:30px auto"><b style="font-size:18px">第一次設定</b><p class="mu">建立店長帳戶。之後可以喺「員工」頁加收銀員同廚房。</p><p><input id="sun" placeholder="你嘅名稱(例:店長阿明)" maxlength="20"></p><p><input id="sup" type="password" inputmode="numeric" maxlength="8" placeholder="PIN(4–8 位數字)"></p>${S.err?`<p style="color:var(--ac)">${esc(S.err)}</p>`:''}${btn('setup','','建立並登入',1,'pri')}</div>`;
+const g=S.lg;
+if(!g)return `<div style="max-width:520px;margin:20px auto"><p><b style="font-size:18px">邊位登入?</b></p>${SU.length?`<div class="items">${SU.map(s=>btn('lsel',s.id,esc(s.name))).join('')}</div>`:`<p class="mu">${esc(S.err||'載入中…')}</p>`}</div>`;
+return `<div class="card" style="max-width:320px;margin:20px auto;text-align:center"><b style="font-size:18px">${esc(g.name)}</b><div style="font-size:28px;letter-spacing:8px;min-height:44px">${'●'.repeat(g.pin.length)||'<span class="mu" style="font-size:14px;letter-spacing:0">輸入 PIN</span>'}</div>${S.err?`<p style="color:var(--ac)">${esc(S.err)}</p>`:''}<div class="items" style="grid-template-columns:repeat(3,1fr);margin:10px 0">${[1,2,3,4,5,6,7,8,9].map(d=>btn('lk',d,d)).join('')}${btn('lback','','←')}${btn('lk',0,0)}${btn('lbk','','⌫')}</div>${btn('lgo','',S.busy?'登入中…':'登入',g.pin.length>=4)}</div>`}
+function staffPg(){return `<div class="card" style="margin-bottom:10px"><b>員工</b>${STAFF.map(s=>`<div class="line"><div class="sum"><span><b>${esc(s.name)}</b> <span class="mu">${RN[s.role]}${s.active?'':' · 已停用'}</span></span></div><div class="row" style="margin:6px 0 0"><input id="pn${s.id}" type="password" inputmode="numeric" maxlength="8" placeholder="新 PIN" style="flex:1;width:auto">${btn('upin',s.id,'改 PIN')}${['manager','cashier','kitchen'].filter(r=>r!==s.role).map(r=>btn('urole',s.id+'|'+r,'轉'+RN[r],0,'chip')).join('')}${btn('uact',s.id,s.active?'停用':'啟用')}</div></div>`).join('')||'<p class="mu">載入中…</p>'}</div>
+<div class="card" style="margin-bottom:10px"><b>新增員工</b><div class="row" style="margin-top:8px"><input id="un" placeholder="名稱" maxlength="20" style="flex:2;width:auto"><input id="up" type="password" inputmode="numeric" maxlength="8" placeholder="PIN 4–8 位" style="flex:1;width:auto"></div><div class="row">${['cashier','kitchen','manager'].map(r=>btn('unr',r,RN[r],(S.nr||'cashier')===r)).join('')}${btn('uadd','','新增',1,'pri')}</div>${S.um?`<p class="mu">${esc(S.um)}</p>`:''}</div>
+<div class="card"><b>操作紀錄</b>${AUD.slice(0,40).map(a=>`<div class="sum" style="font-size:13px"><span>${new Date(a.t).toLocaleString('zh-HK',{hour12:false,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})} ${esc(a.staff)} ${AL[a.action]||esc(a.action)}</span><span class="mu">${esc(a.detail)}</span></div>`).join('')||'<p class="mu">暫無紀錄</p>'}</div>`}
+
+function kdsPg(){const l=S.orders.filter(o=>sameDay(o)&&!o.done&&!o.void).sort((a,b)=>a.t-b.t),now=Date.now();
+return l.length?`<div class="items" style="grid-template-columns:repeat(auto-fill,minmax(230px,1fr))">${l.map(o=>{const m=Math.floor((now-o.t)/60000),late=m>=10;return `<div class="card" style="${late?'border:2px solid var(--ac)':''}"><div class="sum"><b style="font-size:20px">#${o.no}</b><span>${o.table==='外賣'?'外賣':'枱'+o.table}</span><span style="${late?'color:var(--ac);font-weight:700':''}">${m}分鐘</span></div>${o.items.map(i=>`<div style="font-size:17px;padding:3px 0"><b>${i.q}×</b> ${i.n}<div class="mu" style="font-size:13px">${(i.ch||[]).map(c=>c.n).concat(i.notes).join('、')}</div></div>`).join('')}<div style="margin-top:8px">${btn('done',o.id,'出餐 ✓',1,'pri')}</div></div>`}).join('')}</div>`:'<p class="mu" style="font-size:18px">暫時冰有待出餐喺單 👍</p>'}
+function setPg(){return `<div class="card" style="margin-bottom:10px"><b>帳戶</b><p>${esc(ME.name)} · ${RN[ME.role]}</p><p class="mu" style="font-size:12px">${esc(S.sy||'✓ 已同步')} · 登入 12 小時後會自動登出</p></div>
+<div class="card" style="margin-bottom:10px"><b>備份</b>${S.sm?`<p class="mu">${esc(S.sm)}</p>`:''}<div class="row" style="margin-top:8px">${btn('bkdl','','下載完整備份 (JSON)')}</div><p class="mu" style="font-size:12px">包括所有訂單、菜單、庫存同收銀紀錄,建議每週下載存檔。</p></div>
+<div class="card"><b>自動備份</b><div class="mu" style="font-size:12px;margin-bottom:6px">每日第一次有人使用時自動備份菜單、庫存同收銀設定,保留最近 30 日(唔包括訂單,訂單已經永久存喺資料庫)。</div>${BKL.map(b=>`<div class="sum"><span>${esc(b.day)}</span>${btn('bkr',b.day,S.sd==='b'+b.day?'確定還原?':'還原',S.sd==='b'+b.day)}</div>`).join('')||'<p class="mu">暫無備份</p>'}</div>`}
+const sales=()=>{const it={},op={};
+S.orders.filter(o=>!o.void&&inR(o.t)).forEach(o=>o.items.forEach(i=>{const mm=MENU.find(x=>x.id===i.id),r=it[i.n]=it[i.n]||{n:i.n,c:mm?mm.c:'(已刪除)',q:0,a:0};r.q+=i.q;r.a+=i.p*i.q;
+(i.ch||[]).forEach(c=>{const k=i.n+' › '+c.n,s=op[k]=op[k]||{n:k,q:0,a:0};s.q+=i.q;s.a+=c.p*i.q})}));
+const so=S.sk==='a'?(a,b)=>b.a-a.a:(a,b)=>b.q-a.q;return{it:Object.values(it).sort(so),op:Object.values(op).sort(so)}};
+XP.items=()=>{const s=sales();return[['類別','餐點','數量','金額'],...s.it.map(r=>[r.c,r.n,r.q,rnd(r.a)])]};
+XP.opts=()=>{const s=sales();return[['餐點 › 選項','數量','加錢收入'],...s.op.map(r=>[r.n,r.q,rnd(r.a)])]};
+const salesBars=(rows,key)=>{const mx=Math.max(1,...rows.map(r=>r[key]));return rows.map((r,i)=>`<div class="line"><div class="sum"><span>${i+1}. ${esc(r.n)}</span><span><b>${r.q}</b> 份 · ${$(r.a)}</span></div><div style="height:6px;border-radius:3px;background:var(--bd);margin-top:4px"><div style="height:6px;border-radius:3px;background:var(--ac);width:${Math.round(r[key]/mx*100)}%"></div></div></div>`).join('')};
+function salesCard(){const s=sales(),key=S.sk==='a'?'a':'q',cats={};
+s.it.forEach(r=>{const c=cats[r.c]=cats[r.c]||{q:0,a:0};c.q+=r.q;c.a+=r.a});
+return `<div class="card" style="margin-top:10px"><b>餐點銷量</b>
+<div class="row" style="margin:8px 0">${btn('sq','t','今日')}${btn('sq','7','近 7 日')}${btn('sq','m','本月')}</div>
+<div class="row"><input id="xf" type="date" value="${S.xf}" style="flex:1;width:auto"><input id="xt" type="date" value="${S.xt}" style="flex:1;width:auto">${btn('sq','go','更新')}</div>
+<div class="row">${btn('sk','q','按數量',key==='q')}${btn('sk','a','按金額',key==='a')}</div>
+${S.sl?'<p class="mu">載入緊…</p>':''}
+${Object.keys(cats).length?`<div class="mu" style="font-size:13px;margin-bottom:6px">${Object.entries(cats).map(([k,v])=>esc(k)+' '+v.q+'份/'+$(v.a)).join(' · ')}</div>`:''}
+<b>餐點</b>${s.it.length?salesBars(s.it,key):'<p class="mu">所選日期冇銷售紀錄</p>'}
+<div style="margin-top:12px"><b>選項 / 套餐內容</b> <span class="mu" style="font-size:12px">(例:午餐A › 火腿通粉;加錢收入只計選項加價)</span></div>${s.op.length?salesBars(s.op,key):'<p class="mu">冇選項銷售紀錄</p>'}
+<div class="row" style="margin-top:10px">${btn('xp','items','匯出餐點銷量')}${btn('xp','opts','匯出選項銷量')}</div></div>`}
+const put=(m,ch)=>{const k=m.id+'|'+ch.map(c=>c.n).join(','),l=S.cart.find(x=>x.k===k);l?l.q++:S.cart.push({id:m.id,n:m.n,c:m.c,k,ch,p:m.p+ch.reduce((s,c)=>s+c.p,0),q:1,notes:[]})};
+const grab=()=>{const g=i=>document.getElementById(i),e=S.ed;e.n=cl(g('en').value);e.p=g('ep').value;e.c=g('ec').value;e.tf=g('tf').value;e.tt=g('tt').value;e.dy=[0,1,2,3,4,5,6].filter(i=>g('dy'+i).checked);e.r=cl(g('er').value);e.opts.forEach((o,i)=>{o.g=cl(g('og'+i).value);o.req=g('or'+i).checked;o.m=g('om'+i).checked;o.t=cl(g('ot'+i).value)})};
+const chT=c=>c.n+(c.p?' '+(c.p>0?'+':'')+c.p:'');
+function optsHtml(e){return `<b>選項 / 加錢</b><div class="mu" style="font-size:12px">每行一個選項,可加錢,例如「加蛋 +5 {雞蛋*1}」,大括號=扣料</div>
+${e.opts.map((o,i)=>`<div class="line"><input id="og${i}" placeholder="選項組名稱(例:配飲品)" value="${o.g}"><textarea id="ot${i}" rows="3" placeholder="熱奶茶&#10;凍奶茶 +3">${o.t}</textarea>
+<label><input id="or${i}" type="checkbox" ${o.req?'checked':''} style="width:auto"> 必選</label> <label><input id="om${i}" type="checkbox" ${o.m?'checked':''} style="width:auto"> 可多選</label> ${btn('odel',i,'刪除此組','','chip')}</div>`).join('')}
+<p>${btn('oadd','','+ 新增選項組')}</p>`}
+function voM(){const o=S.orders.find(x=>x.id==S.vo.id),v=S.vo,ok=!!v.r;
+return `<div class="ov"><div class="card"><b>${o.done?'退款':'作廢'} #${o.no} · ${$(o.total)}</b>
+<p class="mu">請退返 ${$(o.total)} 係客(${o.pay})</p>
+<div class="row">${['客人取消','落錯單','食物有問題','其他'].map(r=>btn('vr',r,r,v.r===r)).join('')}</div>
+<p>${btn('vs','',v.s?'✓ 食材退返庫存':'食材唔退庫存',v.s,'chip')}</p>
+${ME&&ME.role!=='manager'?`<p><input id="vpin" type="password" inputmode="numeric" maxlength="8" placeholder="店長 PIN(批准作廢)"></p>`:''}${S.err?`<p style="color:var(--ac)">${esc(S.err)}</p>`:''}<div class="row">${btn('vok','',ok?'確認':'請先選原因',ok)}${btn('vcancel','','取消')}</div></div></div>`}
+function stockPg(){const low=STK.filter(s=>s.q<=s.min),rd=s=>s.q<=s.min?'color:var(--ac);font-weight:700':'';
+return `${low.length?`<div class="card" style="margin-bottom:10px;color:var(--ac)"><b>⚠ 要補貨</b> ${low.map(s=>`${s.n}(${s.q}${s.u})`).join('、')}</div>`:''}
+<div class="card" style="margin-bottom:10px"><div class="sum"><b>食材庫存</b>${btn('sauto','',AUTO?'✓ 不足時自動停售':'不足時自動停售',AUTO,'chip')}</div>
+${STK.map((s,i)=>`<div class="line"><div class="sum"><b>${s.n}</b><span style="${rd(s)}">${s.q} ${s.u} <small class="mu">(警戒 ${s.min})</small></span></div>
+<div class="row" style="margin:6px 0 0"><input id="st${i}" type="number" inputmode="decimal" placeholder="數量" style="flex:1;width:auto">${btn('srf',i,'+ 補貨')}${btn('sset',i,'= 盤點')}${btn('sdel',i,S.sd==='s'+i?'確定?':'刪除',S.sd==='s'+i)}</div></div>`).join('')||'<p class="mu">未有食材</p>'}</div>
+<div class="card"><b>新增食材</b><div class="row" style="margin-top:8px"><input id="sn" placeholder="名稱" style="flex:2;width:auto"><input id="su" placeholder="單位(份/隻/克)" style="flex:1;width:auto"></div>
+<div class="row"><input id="sq" type="number" placeholder="現有數量" style="flex:1;width:auto"><input id="sm" type="number" placeholder="警戒數量" style="flex:1;width:auto">${btn('sadd','','新增')}</div></div>
+<p class="mu" style="font-size:12px">結帳時會按餐點用料(菜單→編輯→用料)同選項扣料,例如「通粉*1、火腿*2」。</p>`}
+function pickM(){const{m,sel}=S.pick,ok=!m.opts.some((o,i)=>o.req&&!sel[i].length),add=m.opts.reduce((t,o,i)=>t+sel[i].reduce((s,c)=>s+o.ch[c].p,0),0);
+return `<div class="ov"><div class="card"><b>${m.n}</b> <span class="mu">${$(m.p)}</span>
+${m.opts.map((o,g)=>`<div style="margin-top:10px"><b>${o.g}</b> <small class="mu">${o.req?'必選':'可選'}${o.m?' · 可多選':''}</small><div class="row" style="margin-top:6px">${o.ch.map((c,j)=>btn('ps',g+'|'+j,chT(c),sel[g].includes(j))).join('')}</div></div>`).join('')}
+<div class="row" style="margin-top:12px">${btn('pok','',(ok?'加入 ':'請先選擇必選項 ')+$(m.p+add),ok)}${btn('pcancel','','取消')}</div></div></div>`}
+const A={
+tab:v=>{if(ME&&ME.role==='manager'){if(v==='staff')loadStaff().then(()=>sr());if(v==='set')loadBk().then(()=>sr())}S.tab=v;S.msg='';try{LS.setItem('hkpos.tab',v)}catch(e){}},cat:v=>S.cat=v,tbl:v=>S.table=v,svc:()=>S.svc=!S.svc,
+add:v=>{const m=MENU.find(x=>x.id==v);if(m.opts&&m.opts.length)S.pick={m,sel:m.opts.map(()=>[])};else put(m,[])},
+ps:v=>{const[g,c]=v.split('|').map(Number),o=S.pick.m.opts[g],s=S.pick.sel[g],k=s.indexOf(c);if(k>=0)s.splice(k,1);else{if(!o.m)s.length=0;s.push(c)}},
+pok:()=>{const{m,sel}=S.pick;if(m.opts.some((o,i)=>o.req&&!sel[i].length))return;put(m,m.opts.flatMap((o,i)=>sel[i].map(c=>o.ch[c])));S.pick=null},
+pcancel:()=>{S.pick=null},
+lsel:v=>{S.lg={id:+v,name:(SU.find(s=>s.id==v)||{}).name,pin:''};S.err=''},
+lk:v=>{if(S.lg.pin.length<8)S.lg.pin+=v},
+lbk:()=>{S.lg.pin=S.lg.pin.slice(0,-1)},
+lback:()=>{S.lg=null;S.err=''},
+lgo:()=>{doLogin()},
+setup:()=>{doSetup()},
+logout:()=>{doLogout()},
+unr:v=>{S.nr=v},
+uadd:()=>{const n=document.getElementById('un').value,p=document.getElementById('up').value;S.um='';api('POST','/staff',{name:n,pin:p,role:S.nr||'cashier'}).then(()=>{S.um='✓ 已新增 '+n;return loadStaff()}).catch(e=>{S.um=e.message}).finally(()=>render())},
+upin:v=>{const p=document.getElementById('pn'+v).value;S.um='';api('PATCH','/staff/'+v,{pin:p}).then(()=>{S.um='✓ 已更新 PIN';return loadStaff()}).catch(e=>{S.um=e.message}).finally(()=>render())},
+urole:v=>{const[i,r]=v.split('|');S.um='';api('PATCH','/staff/'+i,{role:r}).then(()=>loadStaff()).catch(e=>{S.um=e.message}).finally(()=>render())},
+uact:v=>{const s=STAFF.find(x=>x.id==v);S.um='';api('PATCH','/staff/'+v,{active:!s.active}).then(()=>loadStaff()).catch(e=>{S.um=e.message}).finally(()=>render())},
+bkdl:()=>{S.sm='準備緊…';api('GET','/backup.json').then(j=>{dlFile('pos-backup-'+dk(Date.now())+'.json',JSON.stringify(j),'application/json');S.sm='✓ 已下載備份'}).catch(e=>{S.sm='下載失敗:'+e.message}).finally(()=>render())},
+bkr:v=>{if(S.sd!=='b'+v){S.sd='b'+v;return}S.sd=null;api('POST','/backups/restore',{day:v}).then(()=>{S.sm='✓ 已還原 '+v;CUR=0}).catch(e=>{S.sm='還原失敗:'+e.message}).finally(()=>render())},
+sq:v=>{const n=Date.now(),D=864e5;if(v==='t'){S.xf=S.xt=dk(n)}else if(v==='7'){S.xf=dk(n-6*D);S.xt=dk(n)}else if(v==='m'){S.xf=dk(n).slice(0,8)+'01';S.xt=dk(n)}S.sl=1;loadRange(S.xf,S.xt).catch(e=>{S.xm=e.message}).finally(()=>{S.sl=0;render()})},
+sk:v=>{S.sk=v},
+xp:v=>{doX(v)},
+copen:()=>{const f=parseFloat(document.getElementById('cf').value);if(!(f>=0))return;C.cur={open:Date.now(),float:f,mv:[]};S.cnt={};saveC()},
+mvin:()=>mvAdd(1),mvout:()=>mvAdd(-1),
+cclose:()=>{if(S.sd!=='cc'){S.sd='cc';return}const sh=C.cur,to=Date.now(),c=calcSh(sh,to),v=c.os.filter(o=>!o.void),pm={},cnt=cntT();v.forEach(o=>pm[o.pay]=(pm[o.pay]||0)+o.total);C.hist.unshift({open:sh.open,close:to,float:sh.float,mv:sh.mv,cs:c.cs,exp:c.exp,cnt,diff:Math.round((cnt-c.exp)*10)/10,n:v.length,tot:v.reduce((s,o)=>s+o.total,0),pm,note:cl(document.getElementById('cn').value)});C.cur=null;S.cnt={};S.sd=null;saveC()},
+vo:v=>{S.err='';const o=S.orders.find(x=>x.id==v);S.vo={id:v,r:'',s:!o.done}},
+vr:v=>{S.vo.r=v},
+vs:()=>{S.vo.s=!S.vo.s},
+vcancel:()=>{S.vo=null},
+vok:()=>{const o=S.orders.find(x=>x.id==S.vo.id);if(!S.vo.r||S.busy)return;const pe=document.getElementById('vpin');S.busy=1;S.err='';api('POST','/orders/'+o.id+'/void',{reason:S.vo.r,restock:S.vo.s,pin:pe?pe.value:undefined}).then(p=>{Object.assign(o,p);S.vo=null}).catch(e=>{S.err=e.message}).finally(()=>{S.busy=0;render()})},
+sadd:()=>{const g=i=>document.getElementById(i).value,n=cl(g('sn'));if(!n||STK.some(x=>x.n===n))return;STKB.push({n,u:cl(g('su')),q:parseFloat(g('sq'))||0,min:parseFloat(g('sm'))||0,bt:Date.now()});saveS()},
+srf:v=>{const a=parseFloat(document.getElementById('st'+v).value);if(a>0){STKB[v].q=Math.round((STK[v].q+a)*100)/100;STKB[v].bt=Date.now();saveS()}},
+sset:v=>{const a=parseFloat(document.getElementById('st'+v).value);if(a>=0){STKB[v].q=a;STKB[v].bt=Date.now();saveS()}},
+sdel:v=>{if(S.sd==='s'+v){STKB.splice(v,1);saveS();S.sd=null}else S.sd='s'+v},
+sauto:()=>{AUTO=!AUTO;saveS()},
+oadd:()=>{grab();S.ed.opts.push({g:'',req:false,m:false,t:''})},
+odel:v=>{grab();S.ed.opts.splice(v,1)},
+inc:v=>S.cart[v].q++,dec:v=>{if(--S.cart[v].q<1)S.cart.splice(v,1)},
+note:v=>{const[i,n]=v.split('|'),a=S.cart[i].notes,k=a.indexOf(n);k<0?a.push(n):a.splice(k,1)},
+co:()=>{S.err='';if(S.cart.length)S.pay={m:'現金',cash:''}},pm:v=>S.pay.m=v,cancel:()=>S.pay=null,
+ok:()=>{if(S.busy)return;const c=calc(),cash=parseFloat(S.pay.cash),o={table:S.table,items:S.cart,...c,svc:S.svc,pay:S.pay.m,cash:S.pay.m==='現金'&&cash>=c.total?cash:null,done:false};o.dd=ded(S.cart);S.busy=1;S.err='';
+api('POST','/orders',cp(slim(o))).then(r=>{if(!S.orders.some(x=>x.id===r.id))S.orders.push(r);S.rcpt=r;S.cart=[];S.pay=null}).catch(e=>{S.err=e.message}).finally(()=>{S.busy=0;render()})},
+done:v=>{const o=S.orders.find(x=>x.id==v);if(!o)return;api('POST','/orders/'+v+'/done',{done:!o.done}).then(r=>{o.done=r.done;render()}).catch(e=>fail(e))},
+close:()=>S.rcpt=null,
+med:v=>{S.sd=null;const m=v.startsWith('new:')?{id:0,c:v.slice(4),n:'',p:''}:MENU.find(x=>x.id==v);S.ed={...m,opts:(m.opts||[]).map(o=>({g:o.g,req:o.req,m:o.m,t:o.ch.map(chE).join('\n')})),r:recT(m.rec||[]),tf:(m.sch||{}).f||'',tt:(m.sch||{}).t||'',dy:(m.sch||{}).d||[]}},
+msave:()=>{grab();const d=S.ed,n=cl(d.n),p=parseFloat(d.p);if(!n||!(p>=0))return;const opts=d.opts.map(o=>({g:o.g,req:o.req,m:o.m,ch:o.t.split('\n').map(s=>s.trim()).filter(Boolean).map(s=>{const rec=pr((s.match(/\{([^}]*)\}/)||[])[1]||'');s=s.replace(/\{[^}]*\}/,'').trim();const r=s.match(/^(.+?)(?:\s+([+-]?\d+(?:\.\d+)?))?$/);return{n:r[1],p:parseFloat(r[2])||0,rec}})})).filter(o=>o.g&&o.ch.length);const rec=pr(d.r),miss=[...new Set([...rec,...opts.flatMap(o=>o.ch.flatMap(c=>c.rec))].map(r=>r.n))].filter(x=>!STK.some(s=>s.n===x));S.msg=miss.length?'以下食材未喺庫存建立，唔會扣料：'+miss.join('、'):'';const e={id:d.id,c:d.c,n,p,off:!!d.off,opts,rec,sch:d.tf&&d.tt?{f:d.tf,t:d.tt,d:d.dy.length==7?[]:d.dy}:null};if(e.id){MENU[MENU.findIndex(x=>x.id==e.id)]=e}else{e.id=Math.max(0,...MENU.map(x=>x.id))+1;MENU.push(e)}saveM();S.ed=null},
+mdel:v=>{if(S.sd==='m'+v){MENU=MENU.filter(x=>x.id!=v);saveM();S.ed=S.sd=null}else S.sd='m'+v},
+mcancel:()=>{S.ed=S.sd=null},
+so:v=>{const m=MENU.find(x=>x.id==v);m.off=!m.off;saveM()},
+cadd:()=>{const n=cl(document.getElementById('nc').value);S.msg='';if(n&&!CATS.includes(n)){CATS.push(n);saveM()}},
+cren:v=>{const n=cl(document.getElementById('rc'+v).value),o=CATS[v];if(n&&(n===o||!CATS.includes(n))){MENU.forEach(m=>{if(m.c===o)m.c=n});CATS[v]=n;saveM()}},
+cup:v=>{const t=CATS[v-1];CATS[v-1]=CATS[v];CATS[v]=t;saveM()},
+cdel:v=>{if(MENU.some(m=>m.c===CATS[v])){S.msg='分類內仍有餐點，請先移走或刪除';S.sd=null;return}S.msg='';if(S.sd==='c'+v){CATS.splice(v,1);saveM();S.sd=null}else S.sd='c'+v},
+nsave:()=>{NOTES=document.getElementById('notes').value.split(/[,，、\s]+/).map(cl).filter(Boolean);saveM()},
+clr:()=>{if(S.sure){S.orders=[];save();S.sure=0}else S.sure=1}};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;A[b.dataset.a](b.dataset.v);render()});
+document.addEventListener('input',e=>{if(e.target.id!=='cash')return;S.pay.cash=e.target.value;const c=calc(),v=parseFloat(e.target.value);document.getElementById('chg').textContent=v>=c.total?'找續 '+$(v-c.total):''});
+const btn=(a,v,t,on,x='')=>`<button class="${on?'on':''} ${x}" data-a="${a}" data-v="${v}">${t}</button>`;
+function pos(){const c=calc();
+return `<div class="g2"><section><div class="row">${CATS.map(k=>btn('cat',k,k,k===S.cat)).join('')}</div>
+<div class="items">${MENU.filter(m=>m.c===S.cat).map(m=>`<button data-a="add" data-v="${m.id}" ${m.off||short(m)||!onSch(m)?'disabled style="opacity:.4"':''}><b>${m.n}</b><br><small>${m.off?'暫停供應':!onSch(m)?m.sch.f+'–'+m.sch.t+' 供應':short(m)?'食材不足':$(m.p)}</small></button>`).join('')}</div></section>
+<aside class="card"><div class="row">${TBL.map(t=>btn('tbl',t,t==='外賣'?t:'枱'+t,t===S.table)).join('')}</div>
+${S.cart.length?S.cart.map((l,i)=>`<div class="line"><div class="t"><span>${l.n}${l.ch&&l.ch.length?`<br><small class="mu">${l.ch.map(chT).join('、')}</small>`:''}</span><span class="q">${btn('dec',i,'−')} ${l.q} ${btn('inc',i,'+')}</span><b>${$(l.p*l.q)}</b></div>
+<div>${NOTES.map(n=>btn('note',i+'|'+n,n,l.notes.includes(n),'chip')).join('')}</div></div>`).join(''):'<p class="mu">未有餐點，請點選左邊菜單</p>'}
+<div class="sum"><span>小計</span><span>${$(c.sub)}</span></div>
+<div class="sum"><span>${btn('svc','',S.svc?'✓ 服務費 10%':'服務費 10%',S.svc,'chip')}</span><span>${$(c.sv)}</span></div>
+<div class="sum big"><span>總數</span><span>${$(c.total)}</span></div>
+<button class="pri" style="width:100%;margin-top:8px" data-a="co" data-v="">結帳</button></aside></div>`}
+function orders(){const l=S.orders.filter(sameDay).reverse();
+return l.length?l.map(o=>`<div class="card ${o.done||o.void?'done':''}" style="margin-bottom:8px"><div class="sum"><b>#${o.no} · ${o.table==='外賣'?'外賣':'枱'+o.table}</b>${o.void?' <span style="color:var(--ac)">已作廢</span>':''}<span class="mu">${new Date(o.t).toLocaleTimeString('zh-HK',{hour:'2-digit',minute:'2-digit'})} · ${o.pay}</span></div>
+${o.items.map(i=>`<div>${i.n} ×${i.q} <small class="mu">${(i.ch||[]).map(c=>c.n).concat(i.notes).join(' ')}</small></div>`).join('')}
+<div class="sum"><b style="${o.void?'text-decoration:line-through':''}">${$(o.total)}</b>${o.void?`<span class="mu">${o.vr}${o.vs?' · 已退庫存':''}</span>`:`<span>${btn('done',o.id,o.done?'已出餐 ✓':'出餐',o.done)} ${btn('vo',o.id,o.done?'退款':'作廢')}</span>`}</div></div>`).join(''):'<p class="mu">今日未有訂單</p>'}
+function report(){const all=S.orders.filter(sameDay),l=all.filter(o=>!o.void),vd=all.filter(o=>o.void),tot=l.reduce((s,o)=>s+o.total,0),by={},it={};
+l.forEach(o=>{by[o.pay]=(by[o.pay]||0)+o.total;o.items.forEach(i=>it[i.n]=(it[i.n]||0)+i.q)});
+const top=Object.entries(it).sort((a,b)=>b[1]-a[1]).slice(0,5);
+return `<div class="card"><div class="mu">今日營業額</div><div class="big" style="font-size:30px">${$(tot)}</div>
+<div class="mu">${l.length} 張單 · 平均 ${$(l.length?tot/l.length:0)}</div>${vd.length?`<div class="mu" style="color:var(--ac)">作廢/退款 ${vd.length} 張 · ${$(vd.reduce((s,o)=>s+o.total,0))}</div>`:''}</div>
+<div class="card" style="margin-top:10px"><b>付款方式</b>${Object.entries(by).map(([k,v])=>`<div class="sum"><span>${k}</span><span>${$(v)}</span></div>`).join('')||'<p class="mu">暫無資料</p>'}</div>
+<div class="card" style="margin-top:10px"><b>熱賣 Top 5</b>${top.map(([k,v])=>`<div class="sum"><span>${k}</span><span>${v} 份</span></div>`).join('')||'<p class="mu">暫無資料</p>'}</div>
+${salesCard()}
+<div class="card" style="margin-top:10px"><b>匯出 CSV</b><div class="row">${btn('xp','orders','訂單明細')}${btn('xp','sum','營業額彙總')}${btn('xp','shift','收鋪紀錄')}</div>${S.xm?`<p class="mu">${S.xm}</p>`:''}<p class="mu" style="font-size:12px">按日期範圍匯出(含作廢單,標示狀態);檔案已加 UTF-8 BOM,可直接用 Excel 開啟。</p></div>
+`}
+function menuPg(){const R='style="display:flex;justify-content:space-between;align-items:center"';
+return `${S.msg?`<p class="card" style="color:var(--ac)">${S.msg}</p>`:''}
+<div class="card" style="margin-bottom:10px"><b>分類</b>
+${CATS.map((k,i)=>`<div class="row" style="margin:8px 0 0"><input id="rc${i}" value="${k}" style="flex:1;width:auto">${btn('cren',i,'改名')}${i?btn('cup',i,'↑'):''}${btn('cdel',i,S.sd==='c'+i?'確定刪除?':'刪除',S.sd==='c'+i)}</div>`).join('')}
+<div class="row" style="margin:8px 0 0"><input id="nc" placeholder="新分類名稱" style="flex:1;width:auto">${btn('cadd','','新增')}</div></div>
+${CATS.map(k=>`<div class="card" style="margin-bottom:10px"><div class="sum"><b>${k}</b>${btn('med','new:'+k,'+ 新增餐點')}</div>
+${MENU.filter(m=>m.c===k).map(m=>`<div class="line ${m.off?'done':''}" ${R}><span>${m.n} <span class="mu">${$(m.p)}</span>${m.opts&&m.opts.length?` <small class="mu">· ${m.opts.length}組選項</small>`:''}${m.sch?` <small class="mu">· ${m.sch.f}–${m.sch.t}</small>`:''}</span><span>${btn('so',m.id,m.off?'復供':'停售')} ${btn('med',m.id,'編輯')}</span></div>`).join('')||'<p class="mu">未有餐點</p>'}</div>`).join('')}
+<div class="card"><b>備註選項</b> <span class="mu">(用逗號或頓號分隔)</span><input id="notes" value="${NOTES.join('、')}" style="margin:8px 0">${btn('nsave','','儲存備註')}</div>`}
+function medit(){const e=S.ed;return `<div class="ov"><div class="card"><b>${e.id?'編輯餐點':'新增餐點'}</b>
+<p><input id="en" placeholder="餐點名稱" value="${e.n}"></p><p><input id="ep" type="number" inputmode="decimal" placeholder="價錢 (HK$)" value="${e.p}"></p>
+<p><select id="ec" style="width:100%;padding:10px;border-radius:10px">${CATS.map(k=>`<option ${k===e.c?'selected':''}>${k}</option>`).join('')}</select></p>
+<p><b>用料(扣料)</b><span class="mu" style="font-size:12px"> 例:通粉*1、火腿*2</span><textarea id="er" rows="2">${e.r}</textarea></p>
+<p><b>供應時段</b><span class="mu" style="font-size:12px"> 留空=全日供應(例:午餐 11:30–14:30)</span></p>
+<div class="row"><input id="tf" type="time" value="${e.tf}" style="flex:1;width:auto"><input id="tt" type="time" value="${e.tt}" style="flex:1;width:auto"></div>
+<div class="row mu">${['日','一','二','三','四','五','六'].map((x,i)=>`<label><input id="dy${i}" type="checkbox" ${e.dy.includes(i)?'checked':''} style="width:auto"> ${x}</label>`).join(' ')}</div><div class="mu" style="font-size:12px;margin-bottom:8px">全唔剔=逐日供應;只剔部分=只喺呢啦星期供應</div>
+${optsHtml(e)}
+<div class="row">${btn('msave','','儲存',1,'pri')}${btn('mcancel','','取消')}${e.id?btn('mdel',e.id,S.sd==='m'+e.id?'確定刪除?':'刪除',S.sd==='m'+e.id):''}</div></div></div>`}
+function modal(){
+if(S.ed)return medit();
+if(S.pick)return pickM();
+if(S.vo)return voM();
+if(S.pay){const c=calc();return `<div class="ov"><div class="card"><b>結帳 · ${$(c.total)}</b><div class="row" style="margin-top:10px">${PAY.map(p=>btn('pm',p,p,p===S.pay.m)).join('')}</div>
+${S.pay.m==='現金'?`<input id="cash" type="number" inputmode="decimal" placeholder="收款金額(可留空=剛好)" value="${S.pay.cash}"><p id="chg" class="big"></p>`:''}
+<div class="row">${S.err?`<p style="flex-basis:100%;color:var(--ac)">${esc(S.err)}</p>`:''}${btn('ok','',S.busy?'處理中…':'確認收款',1,'pri')}${btn('cancel','','返回')}</div></div></div>`}
+if(S.rcpt){const o=S.rcpt;return `<div class="ov"><div class="card"><div class="rc">${'*** 收據 #'+o.no+' ***'}
+${o.table==='外賣'?'外賣':'枱號 '+o.table}  ${new Date(o.t).toLocaleString('zh-HK')}
+${o.items.map(i=>i.n+' ×'+i.q+'  '+$(i.p*i.q)+((i.ch||[]).length||i.notes.length?'\n  ('+(i.ch||[]).map(c=>c.n).concat(i.notes).join(',')+')':'')).join('\n')}
+小計 ${$(o.sub)}
+服務費 ${$(o.sv)}
+總數 ${$(o.total)}
+付款 ${o.pay}${o.cash?'\n收款 '+$(o.cash)+' 找續 '+$(o.cash-o.total):''}</div>
+<div class="row" style="margin-top:10px">${btn('close','','完成',1,'pri')}</div></div></div>`}
+return ''}
+function render(){
+derive();S.late=0;document.getElementById('sy').textContent=S.sy||'';
+if(!CATS.includes(S.cat))S.cat=CATS[0];
+if(ME&&!TABS[ME.role].includes(S.tab))S.tab=TABS[ME.role][0];
+document.getElementById('nav').innerHTML=ME?(TABS[ME.role]||[]).map(k=>btn('tab',k,TN[k],S.tab===k)).join(' ')+' <small class="mu">'+esc(ME.name)+'</small> '+btn('logout','','登出'):'';
+document.getElementById('app').innerHTML=ME?(({pos,orders,report,menu:menuPg,stock:stockPg,cash:cashPg,kds:kdsPg,staff:staffPg,set:setPg})[S.tab]||pos)()+modal():loginPg();
+const i=document.getElementById('cash');if(i)i.focus()}
+render();boot();
+</script></body></html>
