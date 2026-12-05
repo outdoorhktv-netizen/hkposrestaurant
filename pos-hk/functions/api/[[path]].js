@@ -139,7 +139,7 @@ export async function onRequest(ctx) {
       const s = await currentStaff(request, env);
       if (s) return json({ me: me(s) });
       const n = (await DB.prepare('SELECT COUNT(*) AS n FROM staff').first()).n;
-      const staff = n ? (await DB.prepare('SELECT id,name FROM staff WHERE active=1 ORDER BY name').all()).results : [];
+      const staff=n?(await DB.prepare('SELECT s.id,s.name,b.name AS branch_name,o.brand_name FROM staff s JOIN branches b ON b.id=s.branch_id JOIN organizations o ON o.id=s.org_id WHERE s.active=1 AND b.active=1 AND o.active=1 ORDER BY o.brand_name,b.name,s.name').all()).results:[];
       return json({ me: null, setup: n === 0, staff });
     }
     if (seg[0] === 'setup' && method === 'POST') {
