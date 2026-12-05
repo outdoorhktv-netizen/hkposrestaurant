@@ -243,7 +243,7 @@ return `<div class="ov"><div class="card"><b>${m.n}</b> <span class="mu">${$(m.p
 ${m.opts.map((o,g)=>`<div style="margin-top:10px"><b>${o.g}</b> <small class="mu">${o.req?'必選':'可選'}${o.m?' · 可多選':''}</small><div class="row" style="margin-top:6px">${o.ch.map((c,j)=>btn('ps',g+'|'+j,chT(c),sel[g].includes(j))).join('')}</div></div>`).join('')}
 <div class="row" style="margin-top:12px">${btn('pok','',(ok?'加入 ':'請先選擇必選項 ')+$(m.p+add),ok)}${btn('pcancel','','取消')}</div></div></div>`}
 const A={
-tab:v=>{if(ME&&ME.role==='manager'){if(v==='staff')loadStaff().then(()=>sr());if(v==='set')loadBk().then(()=>sr());if(v==='qr')loadQRTables().then(()=>sr());if(v==='hq'&&ME.isOwner)loadHQ().then(()=>sr())}S.tab=v;S.msg='';try{LS.setItem('hkpos.tab',v)}catch(e){}},cat:v=>S.cat=v,tbl:v=>S.table=v,svc:()=>S.svc=!S.svc,
+tab:v=>{if(ME&&ME.role==='manager'){if(v==='staff')loadStaff().then(()=>sr());if(v==='set')loadBk().then(()=>sr());if(v==='qr')loadQRTables().then(()=>sr());if(v==='hq'&&ME.isOwner)loadHQ().then(()=>sr());if(v==='hq'&&ME.isOwner)loadHQ().then(()=>sr())}S.tab=v;S.msg='';try{LS.setItem('hkpos.tab',v)}catch(e){}},cat:v=>S.cat=v,tbl:v=>S.table=v,svc:()=>S.svc=!S.svc,
 add:v=>{const m=MENU.find(x=>x.id==v);if(m.opts&&m.opts.length)S.pick={m,sel:m.opts.map(()=>[])};else put(m,[])},
 ps:v=>{const[g,c]=v.split('|').map(Number),o=S.pick.m.opts[g],s=S.pick.sel[g],k=s.indexOf(c);if(k>=0)s.splice(k,1);else{if(!o.m)s.length=0;s.push(c)}},
 pok:()=>{const{m,sel}=S.pick;if(m.opts.some((o,i)=>o.req&&!sel[i].length))return;put(m,m.opts.flatMap((o,i)=>sel[i].map(c=>o.ch[c])));S.pick=null},
