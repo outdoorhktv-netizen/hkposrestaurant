@@ -6,7 +6,7 @@ const PAYS = ['現金', '八達通', 'FPS', 'PayMe', '支付寶HK', '微信支�
 const SETTLE_PAYS = PAYS.filter((p) => p !== '待付款');
 const REASONS = ['客人取消', '落錯單', '食物有問題', '其他'];
 const CFG = { menu: ['manager'], stock: ['manager'], cash: ['manager', 'cashier'] };
-const CFG_READ = { manager: ['menu', 'stock', 'cash'], cashier: ['menu', 'stock', 'cash'], kitchen: [] };
+const CFG_READ = { manager: ['menu', 'stock', 'cash', 'tables', 'table_state'], cashier: ['menu', 'stock', 'cash', 'tables', 'table_state'], kitchen: [] };
 const SESSION_SECONDS = 12 * 3600;
 const DAY = 86400000;
 
@@ -104,8 +104,45 @@ function cleanOrder(b, staff) {
   return { table, items, sub, sv, total, pay: b.pay, cash, dd, done: false, by: staff.name, byId: staff.id };
 }
 
+// QR ordering protection settings (stored in kv key 'qr_security'; missing fields fall back to these defaults)
+const QR_DEFAULTS = { paused: false, confirm: true, requireOpen: false, maxQty: 40, maxTotal: 3000, maxPendingTable: 3, maxPendingAll: 25, openHours: 4 };
+async function loadQrSecurity(DB) {
+  const r = await DB.prepare("SELECT v FROM kv WHERE k='qr_security'").first();
+  let saved = {};
+  try { saved = r ? JSON.parse(r.v) : {}; } catch { saved = {}; }
+  return { ...QR_DEFAULTS, ...saved };
+}
+
+// ---------- tables (floor plan list + per-table state) ----------
+// kv 'tables'      = { list: ['1','2',...] }              master list of dining tables (changed only through /api/tables/*)
+// kv 'table_state' = { '5': { clearedAt, openUntil } }    when the table was last cleared / opened for QR ordering
+const TABLE_RE = /^[\p{L}\p{N}-]{1,12}$/u;
+const DEFAULT_TABLES = ['1', '2', '3', '4', '5', '6', '7', '8'];
+const natSort = (a, b) => String(a).localeCompare(String(b), 'zh-HK', { numeric: true });
+async function getKv(DB, k, def) {
+  const r = await DB.prepare('SELECT v FROM kv WHERE k=?').bind(k).first();
+  try { return r ? JSON.parse(r.v) : def; } catch { return def; }
+}
+const putKv = (DB, k, v, who, now) =>
+  DB.prepare('INSERT INTO kv(k,v,u,who) VALUES(?,?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who').bind(k, JSON.stringify(v), now, who).run();
+async function ensureTables(DB, who, now) {
+  const have = await DB.prepare("SELECT 1 AS x FROM kv WHERE k='tables'").first();
+  if (have) return;
+  const qr = await getKv(DB, 'qr_tables', []);
+  const list = [...new Set([...DEFAULT_TABLES, ...qr.map((x) => x.table)])].sort(natSort);
+  await DB.prepare("INSERT OR IGNORE INTO kv(k,v,u,who) VALUES('tables',?,?,?)").bind(JSON.stringify({ list }), now, who).run();
+}
+// a table counts as occupied if it has a non-void order within the last 12h that is newer than its last clear
+async function tableBusy(DB, table, now) {
+  const st = await getKv(DB, 'table_state', {});
+  const from = Math.max(Number((st[table] || {}).clearedAt || 0), now - 12 * 3600e3);
+  const r = await DB.prepare("SELECT COUNT(*) AS n FROM orders WHERE day>=? AND json_extract(data,'$.table')=? AND COALESCE(json_extract(data,'$.void'),0)=0 AND t>?")
+    .bind(hkDay(now - DAY), table, from).first();
+  return Number(r && r.n || 0) > 0;
+}
+
 const stripForKitchen = (o) => ({
-  id: o.id, no: o.no, t: o.t, table: o.table, done: !!o.done, void: !!o.void,
+  id: o.id, no: o.no, t: o.t, ct: o.confirmedAt || null, by: o.by || null, src: o.source || null, cb: o.confirmedBy || null, table: o.table, done: !!o.done, void: !!o.void,
   items: o.items.map((i) => ({ n: i.n, q: i.q, notes: i.notes || [], ch: (i.ch || []).map((c) => ({ n: c.n })) })),
 });
 const rowToOrder = (r) => ({ id: r.id, t: r.t, ...JSON.parse(r.data) });
@@ -191,14 +228,13 @@ export async function onRequest(ctx) {
       const tables = row ? JSON.parse(row.v) : [];
       const table = tables.find((x) => x.token === token && x.active);
       if (!table) bad('QR Code 無效或已停用', 404);
-      const securityRow = await DB.prepare("SELECT v FROM kv WHERE k='qr_security'").first();
-      const security = securityRow ? JSON.parse(securityRow.v) : { paused: false };
+      const security = await loadQrSecurity(DB);
       if (security.paused) bad('餐廳暫停 QR 自助點餐，請通知店員', 503);
       const menuRow = await DB.prepare("SELECT v FROM kv WHERE k='menu'").first();
       if (!menuRow) bad('餐牌尚未設定', 503);
       const cfg = JSON.parse(menuRow.v);
       const menu = (cfg.menu || []).map((m) => { const { rec, ...item } = m; return { ...item, opts: (m.opts || []).map((g) => ({ ...g, ch: (g.ch || []).map((c) => { const { rec, ...choice } = c; return choice; }) })) }; });
-      return json({ table: table.table, menu, cats: cfg.cats || [], notes: cfg.notes || [], serviceRate: 10 });
+      return json({ table: table.table, menu, cats: cfg.cats || [], notes: cfg.notes || [], serviceRate: 10, confirm: security.confirm, open: !security.requireOpen || Number(table.openUntil || 0) > now });
     }
     if (seg[0] === 'public' && seg[1] === 'orders' && method === 'POST') {
       const token = String(body.token || '');
@@ -206,9 +242,9 @@ export async function onRequest(ctx) {
       const tables = row ? JSON.parse(row.v) : [];
       const table = tables.find((x) => x.token === token && x.active);
       if (!table) bad('QR Code 無效或已停用', 404);
-      const securityRow = await DB.prepare("SELECT v FROM kv WHERE k='qr_security'").first();
-      const security = securityRow ? JSON.parse(securityRow.v) : { paused: false };
+      const security = await loadQrSecurity(DB);
       if (security.paused) bad('餐廳暫停 QR 自助點餐，請通知店員', 503);
+      if (security.requireOpen && !(Number(table.openUntil || 0) > now)) bad('這張枱尚未開枱，請通知店員協助開枱後再落單。', 403);
       if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) bad('請選擇餐點');
       const menuRow = await DB.prepare("SELECT v FROM kv WHERE k='menu'").first();
       if (!menuRow) bad('餐牌尚未設定', 503);
@@ -240,6 +276,11 @@ export async function onRequest(ctx) {
         items.push({id:Number(m.id)||0,n:String(m.n).slice(0,40),p:price,q,notes,ch:selected.map((c)=>({n:c.n,p:c.p}))});
       }
       const dd=Object.entries(ddMap).map(([n,a])=>({n,a:rnd(a)}));
+      // Per-order caps (quantity and amount incl. service charge)
+      const totalQty = items.reduce((s2, i) => s2 + i.q, 0);
+      const orderSub = rnd(items.reduce((s2, i) => s2 + i.p * i.q, 0));
+      if (totalQty > security.maxQty) bad(`單次最多 ${security.maxQty} 件餐點，如需更多請通知店員。`);
+      if (orderSub * 1.1 > security.maxTotal) bad(`單次金額上限為 $${security.maxTotal}，請通知店員協助。`);
       // QR abuse protection: stable request IDs, per-table throttling and duplicate-basket warning.
       await DB.prepare(`CREATE TABLE IF NOT EXISTS qr_security_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, token_hash TEXT NOT NULL, table_name TEXT NOT NULL,
@@ -255,6 +296,17 @@ export async function onRequest(ctx) {
         if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
       }
       if (prior) bad('訂單正在處理，請勿重複提交；如未見訂單，請通知店員', 409);
+      if (security.confirm) {
+        const pend = await DB.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN json_extract(data,'$.table')=? THEN 1 ELSE 0 END) AS t FROM orders WHERE day=? AND json_extract(data,'$.pending')=1 AND COALESCE(json_extract(data,'$.void'),0)=0")
+          .bind(table.table, hkDay(now)).first();
+        const tableN = Number(pend?.t || 0), allN = Number(pend?.n || 0);
+        if (tableN >= security.maxPendingTable || allN >= security.maxPendingAll) {
+          await DB.prepare("INSERT INTO qr_security_events(token_hash,table_name,created_at,status,detail) VALUES(?,?,?,'pending_limit',?)")
+            .bind(tokenHash, table.table, now, tableN >= security.maxPendingTable ? '同一枱待確認訂單過多' : '全店待確認訂單過多').run();
+          await audit(DB,'QR安全防護','qr_pending_limit',`枱${table.table} 待確認:本枱${tableN} 全店${allN}`);
+          bad(tableN >= security.maxPendingTable ? '這張枱已有訂單等待店員確認，請稍候或通知店員。' : '目前待確認訂單太多，請通知店員協助。', 429);
+        }
+      }
       const fingerprint = JSON.stringify(items.map((i) => ({ id: i.id, q: i.q, choices: i.ch.map((x) => x.n), notes: i.notes })).sort((a,b) => a.id-b.id));
       const duplicate = await DB.prepare("SELECT id FROM qr_security_events WHERE token_hash=? AND fingerprint=? AND status='accepted' AND created_at>? ORDER BY id DESC LIMIT 1")
         .bind(tokenHash, fingerprint, now - 30000).first();
@@ -284,6 +336,7 @@ export async function onRequest(ctx) {
       }
       const order=cleanOrder({table:table.table,items,svc:true,pay:'待付款',dd},{name:'QR客人',id:0});
       order.source='QR';
+      if (security.confirm) order.pending = true; // held until staff confirms; kitchen cannot see it yet
       const day=hkDay(now);
       const n=(await DB.prepare('INSERT INTO counters(day,n) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n').bind(day).first()).n;
       order.no=String(n).padStart(3,'0');
@@ -291,7 +344,7 @@ export async function onRequest(ctx) {
       await DB.prepare("UPDATE qr_security_events SET status='accepted',detail=?,order_id=? WHERE request_id=?")
         .bind(`訂單 #${order.no}`, r.id, requestId).run();
       await DB.prepare('DELETE FROM qr_security_events WHERE created_at<?').bind(now - DAY).run();
-      await audit(DB,'QR客人','qr_order',`#${order.no} 枱${table.table}`);
+      await audit(DB,'QR客人','qr_order',`#${order.no} 枱${table.table}${order.pending ? ' 待確認' : ''}`);
       return json({id:r.id,t:now,...order},201);
     }
 
@@ -318,6 +371,7 @@ export async function onRequest(ctx) {
     // sync (polling)
     if (seg[0] === 'sync' && method === 'GET') {
       const since = Number(url.searchParams.get('since')) || 0;
+      if (since === 0 && staff.role !== 'kitchen') await ensureTables(DB, staff.name, now);
       const cfg = {};
       const keys = CFG_READ[staff.role];
       if (keys.length) {
@@ -343,7 +397,7 @@ export async function onRequest(ctx) {
         rows = (await DB.prepare('SELECT id,t,data FROM orders WHERE u>? ORDER BY t LIMIT 2000').bind(since).all()).results;
       }
       let orders = rows.map(rowToOrder);
-      if (staff.role === 'kitchen') orders = orders.map(stripForKitchen);
+      if (staff.role === 'kitchen') orders = orders.filter((o) => !o.pending).map(stripForKitchen);
       ctx.waitUntil(ensureBackup(env, now).catch(() => {}));
       return json({ now, orders, cfg });
     }
@@ -392,9 +446,9 @@ export async function onRequest(ctx) {
       const id = Number(seg[1]);
       if (id && seg[2] === 'done' && method === 'POST') {
         const done = !!body.done;
-        const r = await DB.prepare("UPDATE orders SET data=json_set(data,'$.done',json(?),'$.doneBy',?),u=? WHERE id=? RETURNING id")
+        const r = await DB.prepare("UPDATE orders SET data=json_set(data,'$.done',json(?),'$.doneBy',?),u=? WHERE id=? AND COALESCE(json_extract(data,'$.pending'),0)=0 RETURNING id")
           .bind(done ? 'true' : 'false', staff.name, now, id).first();
-        if (!r) bad('搵唔到訂單', 404);
+        if (!r) bad('搵唔到訂單，或訂單仍待店員確認', 404);
         return json({ done });
       }
       if (id && seg[2] === 'pay' && method === 'POST') {
@@ -404,6 +458,7 @@ export async function onRequest(ctx) {
         if (!row) bad('搵唔到訂單',404);
         const order = JSON.parse(row.data);
         if (order.source !== 'QR' || order.pay !== '待付款') bad('呢張單唔需要收款');
+        if (order.pending) bad('請先確認呢張 QR 訂單，再收款', 409);
         let cash = null;
         if (body.pay === '現金' && body.cash != null && body.cash !== '') {
           cash = Number(body.cash);
@@ -414,6 +469,34 @@ export async function onRequest(ctx) {
         if (!paid) bad('呢張單已經完成收款，請重新整理訂單',409);
         await audit(DB, staff.name, 'qr_order_paid', `#${order.no} ${body.pay}`);
         return json({ pay: body.pay, cash });
+      }
+      if (id && seg[2] === 'confirm' && method === 'POST') {
+        need(staff, 'manager', 'cashier');
+        const row = await DB.prepare('SELECT data FROM orders WHERE id=?').bind(id).first();
+        if (!row) bad('搵唔到訂單', 404);
+        const o = JSON.parse(row.data);
+        if (o.void) bad('呢張單已經作廢', 409);
+        if (!o.pending) bad('呢張單已經確認', 409);
+        const r = await DB.prepare("UPDATE orders SET data=json_set(data,'$.pending',json('false'),'$.confirmedBy',?,'$.confirmedAt',?),u=? WHERE id=? AND json_extract(data,'$.pending')=1 RETURNING id")
+          .bind(staff.name, now, now, id).first();
+        if (!r) bad('呢張單已經被處理，請重新整理', 409);
+        await audit(DB, staff.name, 'qr_order_confirm', `#${o.no} 枱${o.table}`);
+        return json({ pending: false, confirmedBy: staff.name, confirmedAt: now });
+      }
+      if (id && seg[2] === 'reject' && method === 'POST') {
+        need(staff, 'manager', 'cashier');
+        const row = await DB.prepare('SELECT data FROM orders WHERE id=?').bind(id).first();
+        if (!row) bad('搵唔到訂單', 404);
+        const o = JSON.parse(row.data);
+        if (o.void) bad('呢張單已經作廢', 409);
+        if (!o.pending) bad('呢張單已經確認，如要取消請用作廢', 409);
+        // vs:true puts the reserved ingredients back into stock
+        const patch = { pending: false, void: true, vt: now, vr: '店員拒絕', vs: true, voidBy: staff.name, approvedBy: staff.name };
+        const r = await DB.prepare("UPDATE orders SET data=json_patch(data,?),u=? WHERE id=? AND json_extract(data,'$.pending')=1 RETURNING id")
+          .bind(JSON.stringify(patch), now, id).first();
+        if (!r) bad('呢張單已經被處理，請重新整理', 409);
+        await audit(DB, staff.name, 'qr_order_reject', `#${o.no} 枱${o.table} $${o.total}`);
+        return json(patch);
       }
       if (id && seg[2] === 'void' && method === 'POST') {
         need(staff, 'manager', 'cashier');
@@ -449,18 +532,51 @@ export async function onRequest(ctx) {
         request_id TEXT UNIQUE, fingerprint TEXT, order_id INTEGER
       )`).run();
       if (method === 'GET') {
-        const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_security'").first();
-        const settings = row ? JSON.parse(row.v) : { paused: false };
+        const settings = await loadQrSecurity(DB);
         const events = (await DB.prepare("SELECT id,table_name,created_at,status,detail FROM qr_security_events WHERE status!='accepted' ORDER BY id DESC LIMIT 30").all()).results;
         return json({ settings, events });
       }
       if (method === 'PATCH') {
-        const settings = { paused: !!body.paused };
+        const cur = await loadQrSecurity(DB);
+        const num = (v, lo, hi, d) => { const n = Number(v); return v != null && v !== '' && Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : d; };
+        const flag = (v, d) => (v === undefined ? d : !!v);
+        const settings = {
+          paused: flag(body.paused, cur.paused), confirm: flag(body.confirm, cur.confirm), requireOpen: flag(body.requireOpen, cur.requireOpen),
+          maxQty: num(body.maxQty, 1, 200, cur.maxQty), maxTotal: num(body.maxTotal, 50, 100000, cur.maxTotal),
+          maxPendingTable: num(body.maxPendingTable, 1, 20, cur.maxPendingTable), maxPendingAll: num(body.maxPendingAll, 1, 200, cur.maxPendingAll),
+          openHours: num(body.openHours, 1, 24, cur.openHours),
+        };
         await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_security',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
           .bind(JSON.stringify(settings), now, staff.name).run();
-        await audit(DB, staff.name, 'qr_security_pause', settings.paused ? '全店暫停 QR 點餐' : '恢復全店 QR 點餐');
+        await audit(DB, staff.name, 'qr_security_pause', (settings.paused ? '全店暫停 QR 點餐' : '全店 QR 點餐運作中') + ` · 需確認:${settings.confirm ? '是' : '否'} 需開枱:${settings.requireOpen ? '是' : '否'} 上限:${settings.maxQty}件/$${settings.maxTotal}`);
         return json({ settings });
       }
+    }
+
+    // Cashier: see which tables are open and open/close them (no tokens are exposed to cashiers)
+    if (seg[0] === 'qr-tables' && seg[1] === 'open' && method === 'POST') {
+      need(staff, 'manager', 'cashier');
+      const security = await loadQrSecurity(DB);
+      const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_tables'").first();
+      const tables = row ? JSON.parse(row.v) : [];
+      const target = tables.find((x) => x.table === String(body.table || ''));
+      if (!target) bad('搵唔到枱號', 404);
+      if (!target.active) bad('呢張枱嘅 QR 已停用', 409);
+      if (body.open) target.openUntil = now + security.openHours * 3600e3; else delete target.openUntil;
+      await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_tables',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
+        .bind(JSON.stringify(tables), now, staff.name).run();
+      const tst = await getKv(DB, 'table_state', {});
+      tst[target.table] = { ...(tst[target.table] || {}) };
+      if (body.open) tst[target.table].openUntil = target.openUntil; else delete tst[target.table].openUntil;
+      await putKv(DB, 'table_state', tst, staff.name, now);
+      await audit(DB, staff.name, 'qr_table_open', `枱${target.table} ${body.open ? '開枱' : '收枱'}`);
+      return json({ table: target.table, open: !!body.open, openUntil: target.openUntil || null });
+    }
+    if (seg[0] === 'qr-tables' && !seg[1] && method === 'GET' && staff.role === 'cashier') {
+      const security = await loadQrSecurity(DB);
+      const row = await DB.prepare("SELECT v FROM kv WHERE k='qr_tables'").first();
+      const tables = (row ? JSON.parse(row.v) : []).map((x) => ({ table: x.table, active: x.active, openUntil: x.openUntil || null }));
+      return json({ tables, requireOpen: security.requireOpen, confirm: security.confirm });
     }
 
     // QR table management
@@ -479,6 +595,9 @@ export async function onRequest(ctx) {
         await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_tables',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
           .bind(JSON.stringify(tables), now, staff.name).run();
         await audit(DB, staff.name, 'qr_table_add', table);
+        await ensureTables(DB, staff.name, now);
+        const tbl = await getKv(DB, 'tables', { list: [] });
+        if (!tbl.list.includes(table)) { tbl.list.push(table); tbl.list.sort(natSort); await putKv(DB, 'tables', tbl, staff.name, now); }
         return json({ table, token, active: true });
       }
       if (seg[1] && method === 'PATCH') {
@@ -498,6 +617,72 @@ export async function onRequest(ctx) {
           .bind(JSON.stringify(tables), now, staff.name).run();
         await audit(DB, staff.name, 'qr_table_remove', removed.table + ' 移除 QR');
         return json({ ok: true, table: removed.table });
+      }
+    }
+
+    // table list management + clearing
+    if (seg[0] === 'tables' && method === 'POST') {
+      if (seg[1] === 'clear') {
+        need(staff, 'manager', 'cashier');
+        await ensureTables(DB, staff.name, now);
+        const tb = await getKv(DB, 'tables', { list: [] });
+        const name = String(body.table || '');
+        if (!tb.list.includes(name)) bad('搵唔到枱號', 404);
+        const tst = await getKv(DB, 'table_state', {});
+        tst[name] = { clearedAt: now }; // also closes QR ordering for this table
+        await putKv(DB, 'table_state', tst, staff.name, now);
+        const qrt = await getKv(DB, 'qr_tables', []);
+        const q = qrt.find((x) => x.table === name);
+        if (q && q.openUntil) { delete q.openUntil; await putKv(DB, 'qr_tables', qrt, staff.name, now); }
+        await audit(DB, staff.name, 'table_clear', `枱${name} 收枱`);
+        return json({ table: name, clearedAt: now });
+      }
+      need(staff, 'manager');
+      await ensureTables(DB, staff.name, now);
+      const tb = await getKv(DB, 'tables', { list: [] });
+      if (!seg[1]) { // add (no name given = next number)
+        let name = String(body.table || '').trim().slice(0, 12);
+        if (!name) {
+          const nums = tb.list.filter((x) => /^\d+$/.test(x)).map(Number);
+          name = String((nums.length ? Math.max(...nums) : 0) + 1);
+        }
+        if (!TABLE_RE.test(name) || name === '外賣') bad('枱號只可使用中英文、數字或連字號（最多 12 字），不可用「外賣」');
+        if (tb.list.includes(name)) bad('已經有呢個枱號', 409);
+        if (tb.list.length >= 100) bad('最多 100 張枱');
+        tb.list.push(name); tb.list.sort(natSort);
+        await putKv(DB, 'tables', tb, staff.name, now);
+        const qrt = await getKv(DB, 'qr_tables', []);
+        if (!qrt.some((x) => x.table === name)) {
+          qrt.push({ table: name, token: b64u(crypto.getRandomValues(new Uint8Array(24)).buffer), active: true, createdAt: now });
+          await putKv(DB, 'qr_tables', qrt, staff.name, now);
+        }
+        await audit(DB, staff.name, 'table_add', name);
+        return json({ table: name, list: tb.list });
+      }
+      if (seg[1] === 'remove') {
+        const name = String(body.table || '');
+        if (!tb.list.includes(name)) bad('搵唔到枱號', 404);
+        if (await tableBusy(DB, name, now)) bad(`枱${name} 仍有用餐訂單，請先「收枱」再移除`, 409);
+        tb.list = tb.list.filter((x) => x !== name);
+        await putKv(DB, 'tables', tb, staff.name, now);
+        const qrt = (await getKv(DB, 'qr_tables', [])).filter((x) => x.table !== name);
+        await putKv(DB, 'qr_tables', qrt, staff.name, now);
+        const tst = await getKv(DB, 'table_state', {});
+        if (tst[name]) { delete tst[name]; await putKv(DB, 'table_state', tst, staff.name, now); }
+        await audit(DB, staff.name, 'table_remove', name);
+        return json({ list: tb.list });
+      }
+      if (seg[1] === 'ensure-qr') {
+        const qrt = await getKv(DB, 'qr_tables', []);
+        let created = 0;
+        for (const name of tb.list) {
+          if (qrt.some((x) => x.table === name)) continue;
+          qrt.push({ table: name, token: b64u(crypto.getRandomValues(new Uint8Array(24)).buffer), active: true, createdAt: now });
+          created++;
+        }
+        if (created) await putKv(DB, 'qr_tables', qrt, staff.name, now);
+        await audit(DB, staff.name, 'table_ensure_qr', `建立 ${created} 個 QR`);
+        return json({ created });
       }
     }
 
