@@ -394,6 +394,15 @@ export async function onRequest(ctx) {
         await audit(DB, staff.name, 'qr_table_edit', target.table + (target.active?' 啟用':' 停用'));
         return json({ table: target.table, active: target.active });
       }
+      if (seg[1] && method === 'DELETE') {
+        const index = tables.findIndex((x) => x.token === seg[1]);
+        if (index < 0) bad('搵唔到 QR Code',404);
+        const [removed] = tables.splice(index, 1);
+        await DB.prepare("INSERT INTO kv(k,v,u,who) VALUES('qr_tables',?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v,u=excluded.u,who=excluded.who")
+          .bind(JSON.stringify(tables), now, staff.name).run();
+        await audit(DB, staff.name, 'qr_table_remove', removed.table + ' 移除 QR');
+        return json({ ok: true, table: removed.table });
+      }
     }
 
     // config documents (menu / stock / cash)
