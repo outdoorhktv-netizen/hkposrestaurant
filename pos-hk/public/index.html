@@ -125,13 +125,13 @@ setInterval(()=>{if(ME&&(S.tab==='pos'||S.tab==='kds')&&!S.pay&&!S.pick&&!S.rcpt
 S.sy='';S.sm='';S.late=0;
 try{S.tab=LS.getItem('hkpos.tab')||'pos'}catch(e){}
 if(!['pos','orders','report','menu','qr','stock','cash','kds','staff','set'].includes(S.tab))S.tab='pos';
-let ME=null,SETUP=false,SU=[],CUR=0,STAFF=[],AUD=[],BKL=[],TM=0;
+let ME=null,SETUP=false,SU=[],CUR=0,STAFF=[],AUD=[],BKL=[],TM=0,BRANCH_CTX=[],HQ_ORGS=[],HQ_BRANCHES=[],HQ_REPORT=null;
 let kitchenPrintWindow=null,kitchenPrintEnabled=false,kitchenPrintStatus='未啟用';
 const KITCHEN_PRINT_KEY='hkpos.kitchenPrintedOrders';
 const kitchenPrintedSet=()=>{try{return new Set(JSON.parse(localStorage.getItem(KITCHEN_PRINT_KEY)||'[]'))}catch(e){return new Set()}};
 const saveKitchenPrinted=set=>{try{localStorage.setItem(KITCHEN_PRINT_KEY,JSON.stringify([...set].slice(-1000)))}catch(e){}};
-const TABS={manager:['pos','orders','report','menu','qr','stock','cash','kds','staff','set'],cashier:['pos','orders','cash'],kitchen:['kds']};
-const TN={pos:'落單',orders:'訂單',report:'報表',menu:'菜單',qr:'QR 點餐',stock:'庫存',cash:'收銀',kds:'廚房',staff:'員工',set:'設定'};
+const TABS={manager:['pos','orders','report','menu','qr','stock','cash','kds','staff','hq','set'],cashier:['pos','orders','cash'],kitchen:['kds']};
+const TN={pos:'落單',orders:'訂單',report:'報表',menu:'菜單',qr:'QR 點餐',stock:'庫存',cash:'收銀',kds:'廚房',staff:'員工',hq:'總公司管理',set:'設定'};
 const RN={manager:'店長',cashier:'收銀員',kitchen:'廚房'};
 const AL={login:'登入',login_fail:'登入失敗',void:'作廢/退款',void_pin_fail:'批准 PIN 錯誤',cfg_menu:'改菜單',cfg_stock:'改庫存',staff_add:'新增員工',staff_edit:'改員工',restore:'還原備份',setup:'初始設定',qr_table_add:'新增 QR 枱號',qr_table_edit:'修改 QR 枱號',qr_order:'客人 QR 落單',qr_order_paid:'QR 訂單收款',qr_security_pause:'QR 點餐總開關',qr_duplicate_warning:'疑似重複 QR 訂單',qr_rate_limited:'QR 下單頻率限制'};
 const cp=x=>JSON.parse(JSON.stringify(x));
@@ -143,7 +143,10 @@ const stopPoll=()=>{clearTimeout(TM);TM=0};
 const api=async(m,p,b)=>{const r=await fetch('/api'+p,{method:m,credentials:'same-origin',headers:b?{'content-type':'application/json'}:{},body:b?JSON.stringify(b):undefined});let j={};try{j=await r.json()}catch(e){}
 if(r.status===401&&ME&&p!=='/me'){ME=null;stopPoll();S.orders=[];CUR=0;await loadMe();render()}
 if(!r.ok){const e=new Error(j.error||('錯誤 '+r.status));e.code=r.status;throw e}return j};
-const loadMe=async()=>{try{const j=await api('GET','/me');ME=j.me;SETUP=!!j.setup;SU=j.staff||[]}catch(e){ME=null;S.err='連唔到伺服器'}};
+const loadContext=async()=>{if(!ME)return;try{const j=await api('GET','/context');BRANCH_CTX=j.branches||[];const b=BRANCH_CTX.find(x=>Number(x.branchId)===Number(ME.branchId));if(b){ME.orgName=b.orgName;ME.brandName=b.brandName;ME.branchName=b.branchName}}catch(e){BRANCH_CTX=[]}};
+const loadHQ=async()=>{if(!ME?.isOwner)return;try{const[a,b]=await Promise.all([api('GET','/hq/organizations'),api('GET','/hq/branches')]);HQ_ORGS=a.organizations||[];HQ_BRANCHES=b.branches||[];const r=await api('GET','/hq/report?from='+S.xf+'&to='+S.xt);HQ_REPORT=r}catch(e){S.hqMsg=e.message}};
+const switchBranch=async id=>{if(!id||Number(id)===Number(ME.branchId))return;try{await api('POST','/context',{branchId:Number(id)});ME=null;S.orders=[];CUR=0;await loadMe();await loadContext();await poll();render()}catch(e){alert(e.message)}};
+const loadMe=async()=>{try{const j=await api('GET','/me');ME=j.me;SETUP=!!j.setup;SU=j.staff||[];if(ME)await loadContext()}catch(e){ME=null;S.err='連唔到伺服器'}};
 const wCfg=(k,d)=>{if(!ME)return;return api('PUT','/cfg/'+k,cp(d)).catch(fail)};
 const loadStaff=async()=>{try{const[a,b]=await Promise.all([api('GET','/staff'),api('GET','/audit')]);STAFF=a.staff;AUD=b.audit}catch(e){}};
 const loadQRTables=async()=>{try{const[a,b]=await Promise.all([api('GET','/qr-tables'),api('GET','/qr-security')]);QR_TABLES=a.tables||[];QR_SECURITY=b.settings||{paused:false};QR_SECURITY.events=b.events||[]}catch(e){S.qrMsg=e.message}};
@@ -165,11 +168,11 @@ if(ME.role==='manager'&&S.tab==='set')await loadBk();
 if(navigator.onLine&&readOfflineQueue().length)await flushOfflineQueue();
 sr()}catch(e){if(ME)fail(e)}
 if(ME){clearTimeout(TM);TM=setTimeout(poll,3000)}};
-const afterLogin=async j=>{ME=j.me;S.lg=null;S.err='';CUR=0;S.orders=[];S.cart=[];let t='pos';try{t=LS.getItem('hkpos.tab')||t}catch(e){}S.tab=TABS[ME.role].includes(t)?t:TABS[ME.role][0];render();if(ME.role==='manager'&&S.tab==='qr')loadQRTables().then(render);poll()};
+const afterLogin=async j=>{ME=j.me;S.lg=null;S.err='';CUR=0;S.orders=[];S.cart=[];await loadContext();let t='pos';try{t=LS.getItem('hkpos.tab')||t}catch(e){}S.tab=(TABS[ME.role]||[]).includes(t)&& (t!=='hq'||ME.isOwner)?t:TABS[ME.role][0];render();if(ME.role==='manager'&&S.tab==='qr')loadQRTables().then(render);if(ME.isOwner&&S.tab==='hq')loadHQ().then(render);poll()};
 const doLogin=async()=>{if(S.busy||S.lg.pin.length<4)return;S.busy=1;S.err='';try{await afterLogin(await api('POST','/login',{id:S.lg.id,pin:S.lg.pin}))}catch(e){S.err=e.message;if(S.lg)S.lg.pin=''}S.busy=0;render()};
 const doSetup=async()=>{const n=document.getElementById('sun').value,p=document.getElementById('sup').value;S.err='';try{await afterLogin(await api('POST','/setup',{name:n,pin:p}));SETUP=false}catch(e){S.err=e.message}render()};
 const doLogout=async()=>{try{await api('POST','/logout',{})}catch(e){}stopPoll();ME=null;S.orders=[];S.cart=[];S.pay=null;S.vo=null;CUR=0;await loadMe();render()};
-const boot=async()=>{await loadMe();render();if(ME){if(ME.role==='manager'&&S.tab==='qr')loadQRTables().then(render);poll()}};
+const boot=async()=>{await loadMe();render();if(ME){if(ME.role==='manager'&&S.tab==='qr')loadQRTables().then(render);if(ME.isOwner&&S.tab==='hq')loadHQ().then(render);poll()}};
 function loginPg(){
 if(SETUP)return `<div class="card" style="max-width:380px;margin:30px auto"><b style="font-size:18px">第一次設定</b><p class="mu">建立店長帳戶。之後可以喺「員工」頁加收銀員同廚房。</p><p><input id="sun" placeholder="你嘅名稱(例:店長阿明)" maxlength="20"></p><p><input id="sup" type="password" inputmode="numeric" maxlength="8" placeholder="PIN(4–8 位數字)"></p>${S.err?`<p style="color:var(--ac)">${esc(S.err)}</p>`:''}${btn('setup','','建立並登入',1,'pri')}</div>`;
 const g=S.lg;
@@ -309,7 +312,7 @@ nsave:()=>{NOTES=document.getElementById('notes').value.split(/[,，、\s]+/).ma
 clr:()=>{if(S.sure){S.orders=[];save();S.sure=0}else S.sure=1}};
 document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;if(b.dataset.a==='printReceipt'){printReceipt();return}A[b.dataset.a](b.dataset.v);render()});
 async function uploadMenuImage(input){const file=input.files&&input.files[0];if(!file||!S.ed)return;if(file.size>5*1024*1024){alert('圖片不可超過 5 MB');input.value='';return}const fd=new FormData();fd.append('file',file);input.disabled=true;try{const r=await fetch('/api/menu-images',{method:'POST',body:fd,credentials:'same-origin'});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||'圖片上載失敗');S.ed.image=j.url;render()}catch(err){alert(err.message);input.disabled=false}}
-document.addEventListener('change',e=>{if(e.target.id==='eimg'){uploadMenuImage(e.target);return}if(e.target.id==='kitchenWidth'){try{localStorage.setItem('hkpos.kitchenWidth',e.target.value)}catch(err){}}});
+document.addEventListener('change',e=>{if(e.target.id==='eimg'){uploadMenuImage(e.target);return}if(e.target.id==='kitchenWidth'){try{localStorage.setItem('hkpos.kitchenWidth',e.target.value)}catch(err){}}if(e.target.id==='branchSwitcher')switchBranch(e.target.value)});
 document.addEventListener('input',e=>{if(e.target.id==='settleCash'&&S.settle){S.settle.cash=e.target.value;return}if(e.target.id!=='cash')return;S.pay.cash=e.target.value;const c=calc(),v=parseFloat(e.target.value);document.getElementById('chg').textContent=v>=c.total?'找續 '+$(v-c.total):''});
 const btn=(a,v,t,on,x='')=>`<button class="${on?'on':''} ${x}" data-a="${a}" data-v="${v}">${t}</button>`;
 function pos(){const c=calc();
@@ -398,9 +401,9 @@ return ''}
 function render(){
 derive();S.late=0;document.getElementById('sy').textContent=S.sy||'';
 if(!CATS.includes(S.cat))S.cat=CATS[0];
-if(ME&&!TABS[ME.role].includes(S.tab))S.tab=TABS[ME.role][0];
-document.getElementById('nav').innerHTML=ME?(TABS[ME.role]||[]).map(k=>btn('tab',k,TN[k],S.tab===k)).join(' ')+' <small class="mu">'+esc(ME.name)+'</small> '+btn('logout','','登出'):'';
-document.getElementById('app').innerHTML=ME?(({pos,orders,report,menu:menuPg,qr:qrPg,stock:stockPg,cash:cashPg,kds:kdsPg,staff:staffPg,set:setPg})[S.tab]||pos)()+modal():loginPg();
+if(ME&&(!TABS[ME.role].includes(S.tab)||(S.tab==='hq'&&!ME.isOwner)))S.tab=TABS[ME.role][0];
+document.getElementById('nav').innerHTML=ME?((TABS[ME.role]||[]).filter(k=>k!=='hq'||ME.isOwner).map(k=>btn('tab',k,TN[k],S.tab===k)).join(' '))+' '+(ME.isOwner?'<select id="branchSwitcher" style="max-width:210px;padding:7px;border-radius:8px">'+BRANCH_CTX.map(b=>'<option value="'+b.branchId+'" '+(Number(b.branchId)===Number(ME.branchId)?'selected':'')+'>'+esc(b.brandName)+' · '+esc(b.branchName)+'</option>').join('')+'</select>':'<small class="mu">'+esc((ME.brandName?ME.brandName+' · ':'')+(ME.branchName||''))+'</small>')+' <small class="mu">'+esc(ME.name)+'</small> '+btn('logout','','登出'):'';
+document.getElementById('app').innerHTML=ME?(({pos,orders,report,menu:menuPg,qr:qrPg,stock:stockPg,cash:cashPg,kds:kdsPg,staff:staffPg,hq:hqPg,set:setPg})[S.tab]||pos)()+modal():loginPg();
 if(ME&&S.tab==='qr'&&window.QRCode){document.querySelectorAll('[data-qr-token]').forEach(el=>{if(!el.dataset.done){new QRCode(el,{text:location.origin+'/order.html?t='+el.dataset.qrToken,width:150,height:150,correctLevel:QRCode.CorrectLevel.M});el.dataset.done='1'}})}
 const i=document.getElementById('cash');if(i)i.focus()}
 window.addEventListener('online',()=>flushOfflineQueue());
