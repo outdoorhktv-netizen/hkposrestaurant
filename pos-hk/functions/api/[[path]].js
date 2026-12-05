@@ -182,7 +182,7 @@ export async function onRequest(ctx) {
     // ----- public QR ordering (no staff session; table is authenticated by an unguessable token) -----
     if (seg[0] === 'public' && seg[1] === 'menu' && method === 'GET') {
       const token = url.searchParams.get('token') || '';
-      const table=await DB.prepare('SELECT id,org_id,branch_id,table_name AS table,token,active FROM qr_tables WHERE token=? AND active=1').bind(token).first();
+      const table=await DB.prepare('SELECT id,org_id,branch_id,table_name AS "table",token,active FROM qr_tables WHERE token=? AND active=1').bind(token).first();
       if(!table)bad('QR Code 無效或已停用',404);
       const securityRow=await tenantGet(DB,table.branch_id,'qr_security');
       const security = securityRow ? JSON.parse(securityRow.v) : { paused: false };
@@ -195,7 +195,7 @@ export async function onRequest(ctx) {
     }
     if (seg[0] === 'public' && seg[1] === 'orders' && method === 'POST') {
       const token = String(body.token || '');
-      const table=await DB.prepare('SELECT id,org_id,branch_id,table_name AS table,token,active FROM qr_tables WHERE token=? AND active=1').bind(token).first();
+      const table=await DB.prepare('SELECT id,org_id,branch_id,table_name AS "table",token,active FROM qr_tables WHERE token=? AND active=1').bind(token).first();
       if(!table)bad('QR Code 無效或已停用',404);
       const securityRow=await tenantGet(DB,table.branch_id,'qr_security');
       const security = securityRow ? JSON.parse(securityRow.v) : { paused: false };
@@ -471,7 +471,7 @@ export async function onRequest(ctx) {
     // Branch-specific QR table management.
     if(seg[0]==='qr-tables'){
       need(staff,'manager');
-      if(!seg[1]&&method==='GET')return json({tables:(await DB.prepare('SELECT table_name AS table,token,active,created_at AS createdAt FROM qr_tables WHERE branch_id=? ORDER BY id').bind(branchId).all()).results});
+      if(!seg[1]&&method==='GET')return json({tables:(await DB.prepare('SELECT table_name AS "table",token,active,created_at AS createdAt FROM qr_tables WHERE branch_id=? ORDER BY id').bind(branchId).all()).results});
       if(!seg[1]&&method==='POST'){const table=String(body.table||'').trim().slice(0,12);if(!/^[\\p{L}\\p{N}-]{1,12}$/u.test(table))bad('枱號只可使用中英文、數字或連字號（最多 12 字）');const count=(await DB.prepare('SELECT COUNT(*) AS n FROM qr_tables WHERE branch_id=?').bind(branchId).first()).n;if(count>=100)bad('最多可建立 100 張枱號 QR Code');const token=b64u(crypto.getRandomValues(new Uint8Array(24)).buffer);try{await DB.prepare('INSERT INTO qr_tables(org_id,branch_id,table_name,token,active,created_at) VALUES(?,?,?,?,1,?)').bind(orgId,branchId,table,token,now).run()}catch{bad('呢個枱號已經有 QR Code',409)}await branchAudit(staff.name,'qr_table_add',table);return json({table,token,active:true})}
       if(seg[1]&&method==='PATCH'){const t=await DB.prepare('SELECT table_name FROM qr_tables WHERE token=? AND branch_id=?').bind(seg[1],branchId).first();if(!t)bad('搵唔到 QR Code',404);await DB.prepare('UPDATE qr_tables SET active=? WHERE token=? AND branch_id=?').bind(body.active?1:0,seg[1],branchId).run();await branchAudit(staff.name,'qr_table_edit',t.table_name+(body.active?' 啟用':' 停用'));return json({table:t.table_name,active:!!body.active})}
       if(seg[1]&&method==='DELETE'){const t=await DB.prepare('SELECT table_name FROM qr_tables WHERE token=? AND branch_id=?').bind(seg[1],branchId).first();if(!t)bad('搵唔到 QR Code',404);await DB.prepare('DELETE FROM qr_tables WHERE token=? AND branch_id=?').bind(seg[1],branchId).run();await branchAudit(staff.name,'qr_table_remove',t.table_name+' 移除 QR');return json({ok:true,table:t.table_name})}
