@@ -286,7 +286,7 @@ inc:v=>S.cart[v].q++,dec:v=>{if(--S.cart[v].q<1)S.cart.splice(v,1)},
 note:v=>{const[i,n]=v.split('|'),a=S.cart[i].notes,k=a.indexOf(n);k<0?a.push(n):a.splice(k,1)},
 offlineRetry:()=>flushOfflineQueue(),
 co:()=>{S.err='';if(S.cart.length)S.pay={m:'現金',cash:''}},pm:v=>S.pay.m=v,cancel:()=>S.pay=null,
-ok:()=>{if(S.busy||!S.pay)return;const c=calc(),cash=parseFloat(S.pay.cash),o={table:S.table,items:S.cart,...c,svc:S.svc,pay:S.pay.m,cash:S.pay.m==='現金'&&cash>=c.total?cash:null,done:false};o.dd=ded(S.cart);const payload=slim(o);payload.dd=o.dd;payload.clientRef=crypto.randomUUID();if(!navigator.onLine){payload.pay='待付款';payload.cash=null;if(queueOfflineOrder(payload))render();return}S.busy=1;S.err='';
+ok:()=>{if(S.busy||!S.pay)return;const c=calc(),cash=parseFloat(S.pay.cash),o={table:S.table,items:S.cart,...c,svc:S.svc,pay:S.pay.m,cash:S.pay.m==='現金'&&cash>=c.total?cash:null,done:false};o.dd=ded(S.cart);const payload=slim(o);payload.dd=o.dd;payload.clientRef=crypto.randomUUID();payload.clientCreatedAt=Date.now();if(!navigator.onLine){payload.pay='待付款';payload.cash=null;if(queueOfflineOrder(payload))render();return}S.busy=1;S.err='';
 api('POST','/orders',payload).then(r=>{if(!S.orders.some(x=>x.id===r.id))S.orders.push(r);S.rcpt=r;S.cart=[];S.pay=null}).catch(e=>{if(e instanceof TypeError||!navigator.onLine||e.code>=500){payload.pay='待付款';payload.cash=null;if(!queueOfflineOrder(payload))S.err='訂單未能送出，亦未能暫存，請先恢復網絡'}else S.err=e.message}).finally(()=>{S.busy=0;render()})},
 done:v=>{const o=S.orders.find(x=>x.id==v);if(!o)return;api('POST','/orders/'+v+'/done',{done:!o.done}).then(r=>{o.done=r.done;render()}).catch(e=>fail(e))},
 kitchenReprint:v=>{const o=S.orders.find(x=>String(x.id)===String(v));if(o)printKitchenTicket(o,true)},
