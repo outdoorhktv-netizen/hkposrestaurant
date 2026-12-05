@@ -1,5 +1,19 @@
--- HK POS Multi-Restaurant / Multi-Branch foundation.
--- Existing live restaurant is migrated into organization 1 / branch 1.
+-- HK POS Multi-Restaurant / Multi-Branch fresh initialization.
+-- IMPORTANT: This intentionally deletes all existing test data from the original POS.
+-- It preserves the existing table structures, then creates a clean HQ organization
+-- and its first branch. The first account is created later via /api/setup as HQ Owner.
+
+-- Clear all existing application data. Do not touch Cloudflare's internal _cf_KV table.
+DELETE FROM staff;
+DELETE FROM orders;
+DELETE FROM audit;
+DELETE FROM kv;
+DELETE FROM backups;
+DELETE FROM counters;
+
+-- Reset generated IDs for a clean test-to-production start.
+DELETE FROM sqlite_sequence WHERE name IN ('staff','orders','audit');
+
 CREATE TABLE IF NOT EXISTS organizations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -26,9 +40,6 @@ VALUES(1,1,'總店','MAIN',1,unixepoch()*1000);
 ALTER TABLE staff ADD COLUMN org_id INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE staff ADD COLUMN branch_id INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE staff ADD COLUMN is_owner INTEGER NOT NULL DEFAULT 0;
-UPDATE staff SET org_id=1, branch_id=1;
-UPDATE staff SET is_owner=1
-WHERE id=(SELECT id FROM staff WHERE role='manager' ORDER BY id LIMIT 1);
 
 ALTER TABLE orders ADD COLUMN org_id INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE orders ADD COLUMN branch_id INTEGER NOT NULL DEFAULT 1;
@@ -48,8 +59,6 @@ CREATE TABLE IF NOT EXISTS tenant_kv (
   who TEXT,
   PRIMARY KEY(branch_id,k)
 );
-INSERT OR IGNORE INTO tenant_kv(org_id,branch_id,k,v,u,who)
-SELECT 1,1,k,v,u,who FROM kv WHERE k<>'qr_tables';
 
 CREATE TABLE IF NOT EXISTS tenant_backups (
   branch_id INTEGER NOT NULL,
@@ -58,8 +67,6 @@ CREATE TABLE IF NOT EXISTS tenant_backups (
   t INTEGER NOT NULL,
   PRIMARY KEY(branch_id,day)
 );
-INSERT OR IGNORE INTO tenant_backups(branch_id,day,data,t)
-SELECT 1,day,data,t FROM backups;
 
 CREATE TABLE IF NOT EXISTS branch_counters (
   org_id INTEGER NOT NULL,
@@ -68,8 +75,6 @@ CREATE TABLE IF NOT EXISTS branch_counters (
   n INTEGER NOT NULL,
   PRIMARY KEY(branch_id,day)
 );
-INSERT OR IGNORE INTO branch_counters(org_id,branch_id,day,n)
-SELECT 1,1,day,n FROM counters;
 
 CREATE TABLE IF NOT EXISTS qr_tables (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,14 +86,6 @@ CREATE TABLE IF NOT EXISTS qr_tables (
   created_at INTEGER NOT NULL,
   UNIQUE(branch_id,table_name)
 );
-INSERT OR IGNORE INTO qr_tables(org_id,branch_id,table_name,token,active,created_at)
-SELECT 1,1,
-       json_extract(j.value,'$.table'),
-       json_extract(j.value,'$.token'),
-       COALESCE(json_extract(j.value,'$.active'),1),
-       COALESCE(json_extract(j.value,'$.createdAt'),unixepoch()*1000)
-FROM kv, json_each(kv.v) AS j
-WHERE kv.k='qr_tables';
 
 CREATE TABLE IF NOT EXISTS tenant_qr_security_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -105,7 +102,7 @@ CREATE TABLE IF NOT EXISTS tenant_qr_security_events (
 );
 CREATE INDEX IF NOT EXISTS tenant_qr_security_branch_time ON tenant_qr_security_events(branch_id,created_at);
 
--- Preserve existing QR security warnings from the original single-branch table.
+-- Keep an empty compatibility table for older code paths; no test events are migrated.
 CREATE TABLE IF NOT EXISTS qr_security_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   token_hash TEXT NOT NULL,
@@ -117,7 +114,5 @@ CREATE TABLE IF NOT EXISTS qr_security_events (
   fingerprint TEXT,
   order_id INTEGER
 );
-INSERT OR IGNORE INTO tenant_qr_security_events
-  (org_id,branch_id,token_hash,table_name,created_at,status,detail,request_id,fingerprint,order_id)
-SELECT 1,1,token_hash,table_name,created_at,status,detail,request_id,fingerprint,order_id
-FROM qr_security_events;
+DELETE FROM qr_security_events;
+DELETE FROM sqlite_sequence WHERE name IN ('qr_tables','tenant_qr_security_events','qr_security_events');
