@@ -7,3 +7,7 @@ binding = "DB"
 database_name = "hk-pos"
 database_id = "283b2d7e-67da-46fe-ab10-192b0335f15a"
 migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "hk-pos-images"
