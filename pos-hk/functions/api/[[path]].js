@@ -201,7 +201,7 @@ export async function onRequest(ctx) {
       const security = securityRow ? JSON.parse(securityRow.v) : { paused: false };
       if (security.paused) bad('餐廳暫停 QR 自助點餐，請通知店員', 503);
       if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 30) bad('請選擇餐點');
-      const menuRow = await DB.prepare("SELECT v FROM kv WHERE k='menu'").first();
+      const menuRow=await tenantGet(DB,table.branch_id,'menu');
       if (!menuRow) bad('餐牌尚未設定', 503);
       const cfg = JSON.parse(menuRow.v), menu = cfg.menu || [], allowedNotes = cfg.notes || [];
       const items = [], ddMap = {};
@@ -400,7 +400,7 @@ export async function onRequest(ctx) {
           r=await DB.prepare('INSERT INTO orders(day,t,u,data,org_id,branch_id) VALUES(?,?,?,?,?,?) RETURNING id').bind(day,orderTime,now,JSON.stringify(o),orgId,branchId).first();
         } catch (error) {
           if (clientRef) {
-            const existing = await DB.prepare("SELECT id,t,data FROM orders WHERE json_extract(data,'$.clientRef')=?").bind(clientRef).first();
+            const existing=await DB.prepare("SELECT id,t,data FROM orders WHERE json_extract(data,'$.clientRef')=? AND branch_id=?").bind(clientRef,branchId).first();
             if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
           }
           throw error;
@@ -438,7 +438,7 @@ export async function onRequest(ctx) {
         const paid = await DB.prepare("UPDATE orders SET data=json_set(data,'$.pay',json(?),'$.cash',json(?),'$.paidBy',?),u=? WHERE id=? AND branch_id=? AND json_extract(data,'$.pay')='待付款' RETURNING id")
           .bind(JSON.stringify(body.pay),cash==null?'null':JSON.stringify(cash),staff.name,now,id,branchId).first();
         if (!paid) bad('呢張單已經完成收款，請重新整理訂單',409);
-        await audit(DB, staff.name, 'qr_order_paid', `#${order.no} ${body.pay}`);
+        await branchAudit(staff.name,'qr_order_paid',`#${order.no} ${body.pay}`);
         return json({ pay: body.pay, cash });
       }
       if (id && seg[2] === 'void' && method === 'POST') {
@@ -450,18 +450,18 @@ export async function onRequest(ctx) {
           if (!validPin(body.pin)) bad('需要店長 PIN');
           const recent = (await DB.prepare("SELECT COUNT(*) AS n FROM audit WHERE action='void_pin_fail' AND staff=? AND t>?").bind(staff.name, now - 10 * 60000).first()).n;
           if (recent >= 5) bad('PIN 錯誤太多次,請 10 分鐘後再試', 429);
-          const mgrs = (await DB.prepare("SELECT id,name,salt,pin_hash FROM staff WHERE role='manager' AND active=1").all()).results;
+          const mgrs=(await DB.prepare("SELECT id,name,salt,pin_hash FROM staff WHERE role='manager' AND active=1 AND branch_id=?").bind(branchId).all()).results;
           approver = null;
           for (const m of mgrs) if (safeEq(await hashPin(body.pin, m.salt), m.pin_hash)) { approver = m; break; }
-          if (!approver) { await audit(DB, staff.name, 'void_pin_fail', ''); bad('店長 PIN 唔啱', 403); }
+          if(!approver){await branchAudit(staff.name,'void_pin_fail','');bad('店長 PIN 唔啱',403);}
         }
-        const row = await DB.prepare('SELECT data FROM orders WHERE id=?').bind(id).first();
+        const row=await DB.prepare('SELECT data FROM orders WHERE id=? AND branch_id=?').bind(id,branchId).first();
         if (!row) bad('搵唔到訂單', 404);
         const o = JSON.parse(row.data);
         if (o.void) bad('呢張單已經作廢');
         const patch = { void: true, vt: now, vr: body.reason, vs: !!body.restock, voidBy: staff.name, approvedBy: approver.name };
         await DB.prepare('UPDATE orders SET data=json_patch(data,?),u=? WHERE id=? AND branch_id=?').bind(JSON.stringify(patch),now,id,branchId).run();
-        await audit(DB, staff.name, 'void', `#${o.no} $${o.total} ${body.reason}${body.restock ? ' 退庫存' : ''} 批准:${approver.name}`);
+        await branchAudit(staff.name,'void',`#${o.no} ${o.total} ${body.reason}${body.restock?' 退庫存':''} 批准:${approver.name}`);
         return json(patch);
       }
     }
@@ -490,7 +490,7 @@ export async function onRequest(ctx) {
       const text = JSON.stringify(body);
       if (text.length > 900000) bad('資料太大', 413);
       await tenantPut(DB,orgId,branchId,k,body,now,staff.name);
-      if (k !== 'cash') await audit(DB, staff.name, 'cfg_' + k, '更新');
+      if(k!=='cash')await branchAudit(staff.name,'cfg_'+k,'更新');
       return json({ ok: true });
     }
 
@@ -505,7 +505,7 @@ export async function onRequest(ctx) {
         try {
           await DB.prepare('INSERT INTO staff(name,role,pin_hash,salt,created_at,org_id,branch_id) VALUES(?,?,?,?,?,?,?)').bind(body.name.trim(),body.role,await hashPin(body.pin,salt),salt,now,orgId,branchId).run();
         } catch { bad('已經有同名員工', 409); }
-        await audit(DB, staff.name, 'staff_add', `${body.name.trim()} (${body.role})`);
+        await branchAudit(staff.name,'staff_add',`${body.name.trim()} (${body.role})`);
         return json({ ok: true });
       }
       const id = Number(seg[1]);
@@ -516,7 +516,7 @@ export async function onRequest(ctx) {
         if (!ROLES.includes(newRole)) bad('角色唔啱');
         if (id === staff.id && (newRole !== 'manager' || !newActive)) bad('唔可以降低或停用自己');
         if (t.role === 'manager' && t.active && (newRole !== 'manager' || !newActive)) {
-          const others = (await DB.prepare("SELECT COUNT(*) AS n FROM staff WHERE role='manager' AND active=1 AND id<>?").bind(id).first()).n;
+          const others=(await DB.prepare("SELECT COUNT(*) AS n FROM staff WHERE role='manager' AND active=1 AND branch_id=? AND id<>?").bind(branchId,id).first()).n;
           if (!others) bad('至少要保留一個店長');
         }
         const name = body.name != null ? body.name : t.name;
@@ -527,10 +527,9 @@ export async function onRequest(ctx) {
           salt = newSalt(); hash = await hashPin(body.pin, salt);
         }
         try {
-          await DB.prepare('UPDATE staff SET name=?,role=?,active=?,pin_hash=?,salt=?,fails=0,locked_until=0 WHERE id=?')
-            .bind(name.trim(), newRole, newActive ? 1 : 0, hash, salt, id).run();
+          await DB.prepare('UPDATE staff SET name=?,role=?,active=?,pin_hash=?,salt=?,fails=0,locked_until=0 WHERE id=? AND branch_id=?').bind(name.trim(),newRole,newActive?1:0,hash,salt,id,branchId).run();
         } catch { bad('已經有同名員工', 409); }
-        await audit(DB, staff.name, 'staff_edit', `${t.name}${body.pin != null ? ' 重設PIN' : ''}${body.role ? ' 角色→' + newRole : ''}${body.active != null ? (newActive ? ' 啟用' : ' 停用') : ''}`);
+        await branchAudit(staff.name,'staff_edit',`${t.name}${body.pin!=null?' 重設PIN':''}${body.role?' 角色→'+newRole:''}${body.active!=null?(newActive?' 啟用':' 停用'):''}`);
         return json({ ok: true });
       }
     }
@@ -550,7 +549,7 @@ export async function onRequest(ctx) {
           if (!CFG[k]) continue;
           await tenantPut(DB,orgId,branchId,k,snap[k],now,staff.name);
         }
-        await audit(DB, staff.name, 'restore', body.day);
+        await branchAudit(staff.name,'restore',body.day);
         return json({ ok: true });
       }
     }
