@@ -171,18 +171,52 @@ async function ensureBackup(env, now) {
   await env.DB.prepare('DELETE FROM backups WHERE day NOT IN (SELECT day FROM backups ORDER BY day DESC LIMIT 30)').run();
 }
 
+// CSRF defence in depth (the session cookie is already SameSite=Strict).
+// Some browsers send the literal string "null" as Origin (e.g. with Referrer-Policy: no-referrer, sandboxed or in-app browsers);
+// that must not crash the API. "null" is accepted unless the browser itself says the request is cross-site.
+function originAllowed(request, url) {
+  const o = request.headers.get('origin');
+  if (!o) return true;
+  if (o === 'null') {
+    const site = request.headers.get('sec-fetch-site');
+    return !site || site === 'same-origin' || site === 'none';
+  }
+  try { return new URL(o).host === url.host; } catch { return false; }
+}
+
+// ---------- diagnostics: GET /api/health (no login needed; reveals only pass/fail, timings and error text) ----------
+async function health(env) {
+  const checks = [];
+  const run = async (name, fn) => {
+    const t0 = Date.now();
+    try { const detail = await fn(); checks.push({ name, ok: true, ms: Date.now() - t0, ...(detail ? { detail } : {}) }); }
+    catch (e) { checks.push({ name, ok: false, ms: Date.now() - t0, error: String((e && e.message) || e).slice(0, 200) }); }
+  };
+  await run('DB binding', async () => { if (!env.DB) throw new Error('missing D1 binding "DB"'); });
+  await run('DB read', async () => { const r = await env.DB.prepare('SELECT COUNT(*) AS n FROM staff').first(); return 'staff=' + r.n; });
+  await run('DB tables', async () => {
+    const need = ['audit', 'backups', 'counters', 'kv', 'orders', 'staff'];
+    const have = (await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).results.map((x) => x.name);
+    const miss = need.filter((n) => !have.includes(n));
+    if (miss.length) throw new Error('missing tables: ' + miss.join(', '));
+  });
+  await run('SESSION_SECRET', async () => { if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 16) throw new Error('not set, or shorter than 16 characters'); });
+  await run('session token', async () => { const t = await makeToken(env, { id: 0, salt: '00000000' }); if (!(await readToken(env, t))) throw new Error('token did not verify'); });
+  await run('PIN hashing', async () => { await hashPin('0000', '00'.repeat(16)); });
+  await run('R2 images (optional)', async () => { if (!env.IMAGES) throw new Error('binding "IMAGES" missing: menu photos disabled'); });
+  return json({ ok: checks.filter((c) => !c.name.includes('optional')).every((c) => c.ok), version: '2.5', time: new Date().toISOString(), checks });
+}
+
 // ---------- main handler ----------
 export async function onRequest(ctx) {
   const { request, env } = ctx;
   try {
+    if (request.method === 'GET' && new URL(request.url).pathname.replace(/\/+$/, '') === '/api/health') return await health(env);
     if (!env.DB) bad('伺服器未設定 D1 資料庫(DB)', 500);
     if (!env.SESSION_SECRET || env.SESSION_SECRET.length < 16) bad('伺服器未設定 SESSION_SECRET(至少 16 字元)', 500);
     const url = new URL(request.url);
     const method = request.method;
-    if (method !== 'GET') {
-      const o = request.headers.get('origin');
-      if (o && new URL(o).host !== url.host) bad('Origin 唔啱', 403);
-    }
+    if (method !== 'GET' && !originAllowed(request, url)) bad('Origin 唔啱', 403);
     const seg = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean);
     const isMenuImageUpload = seg[0] === 'menu-images' && method === 'POST';
     const body = method === 'GET' || method === 'HEAD' || isMenuImageUpload ? {} : await request.json().catch(() => ({}));
@@ -815,7 +849,14 @@ export async function onRequest(ctx) {
     bad('搵唔到呢個 API', 404);
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
-    console.error(e);
-    return json({ error: '伺服器錯誤' }, 500);
+    const ref = Math.random().toString(36).slice(2, 8).toUpperCase();
+    let path = '?';
+    try { path = new URL(request.url).pathname; } catch { /* ignore */ }
+    console.error('[server_error]', ref, request.method, path, e && (e.stack || e.message || e));
+    try { // best effort: visible in the 員工 > 操作紀錄 list and in D1 (table audit)
+      await env.DB.prepare('INSERT INTO audit(t,staff,action,detail) VALUES(?,?,?,?)')
+        .bind(Date.now(), '系統', 'server_error', `${ref} ${request.method} ${path} :: ${String((e && (e.name + ': ' + e.message)) || e).slice(0, 300)}`).run();
+    } catch { /* the database itself may be the problem */ }
+    return json({ error: `伺服器錯誤（代碼 ${ref}）`, ref }, 500);
   }
 }
