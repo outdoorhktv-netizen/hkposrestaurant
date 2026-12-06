@@ -113,6 +113,20 @@ async function loadQrSecurity(DB) {
   return { ...QR_DEFAULTS, ...saved };
 }
 
+// ---------- order lifecycle (explicit state machine) ----------
+// An order is in exactly ONE state:   pending -> cooking -> ready      (void is terminal, reachable from any state)
+//   pending  QR order waiting for staff confirmation (kitchen cannot see it)
+//   cooking  confirmed / POS order, kitchen has not marked it done
+//   ready    kitchen marked it done
+//   void     voided or rejected
+// Payment ('待付款' = unpaid) is a separate axis and never changes the state above.
+// ORDER_CAN lists the states each action is legal from; every endpoint must agree with this table.
+const orderState = (o) => (o.void ? 'void' : o.pending ? 'pending' : o.done ? 'ready' : 'cooking');
+const ORDER_CAN = {
+  confirm: ['pending'], reject: ['pending'], done: ['cooking', 'ready'], pay: ['cooking', 'ready'], void: ['pending', 'cooking', 'ready'],
+};
+const canDo = (action, o) => ORDER_CAN[action].includes(orderState(o));
+
 // ---------- tables (floor plan list + per-table state) ----------
 // kv 'tables'      = { list: ['1','2',...] }              master list of dining tables (changed only through /api/tables/*)
 // kv 'table_state' = { '5': { clearedAt, openUntil } }    when the table was last cleared / opened for QR ordering
@@ -406,8 +420,17 @@ export async function onRequest(ctx) {
     if (seg[0] === 'orders') {
       if (!seg[1] && method === 'POST') {
         need(staff, 'manager', 'cashier');
-        const o = cleanOrder(body, staff);
         const clientRef = String(body.clientRef || '');
+        // offline orders keep their original handler; only a manager may sync on behalf of another staff member
+        let actor = staff;
+        const byId = Number(body.byId);
+        if (clientRef && Number.isInteger(byId) && byId > 0 && byId !== staff.id) {
+          need(staff, 'manager');
+          const orig = await DB.prepare("SELECT id,name FROM staff WHERE id=? AND active=1 AND role IN ('manager','cashier')").bind(byId).first();
+          if (!orig) bad('原經手員工已停用或不存在，請由店長重新處理', 409);
+          actor = orig;
+        }
+        const o = cleanOrder(body, actor);
         let orderTime = now;
         if (clientRef) {
           if (!/^[a-f0-9-]{36}$/i.test(clientRef)) bad('離線同步識別碼不正確');
@@ -419,6 +442,12 @@ export async function onRequest(ctx) {
           if (existing) return json({ id: existing.id, t: existing.t, ...JSON.parse(existing.data), duplicate: true });
           o.clientRef = clientRef;
           o.t = orderTime;
+          if (body.offline) {
+            o.offline = true;
+            o.localNo = String(body.localNo || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 10);
+            o.syncedAt = now;
+            if (actor.id !== staff.id) o.syncedBy = staff.name;
+          }
         }
         const day = hkDay(orderTime);
         const n = (await DB.prepare('INSERT INTO counters(day,n) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1 RETURNING n').bind(day).first()).n;
@@ -433,6 +462,7 @@ export async function onRequest(ctx) {
           }
           throw error;
         }
+        if (o.offline) await audit(DB, staff.name, 'offline_sync', `#${o.no} ${o.localNo || ''} 枱${o.table} (經手:${o.by})`);
         return json({ id: r.id, t: now, ...o });
       }
       if (!seg[1] && method === 'GET') {
@@ -446,9 +476,9 @@ export async function onRequest(ctx) {
       const id = Number(seg[1]);
       if (id && seg[2] === 'done' && method === 'POST') {
         const done = !!body.done;
-        const r = await DB.prepare("UPDATE orders SET data=json_set(data,'$.done',json(?),'$.doneBy',?),u=? WHERE id=? AND COALESCE(json_extract(data,'$.pending'),0)=0 RETURNING id")
+        const r = await DB.prepare("UPDATE orders SET data=json_set(data,'$.done',json(?),'$.doneBy',?),u=? WHERE id=? AND COALESCE(json_extract(data,'$.pending'),0)=0 AND COALESCE(json_extract(data,'$.void'),0)=0 RETURNING id")
           .bind(done ? 'true' : 'false', staff.name, now, id).first();
-        if (!r) bad('搵唔到訂單，或訂單仍待店員確認', 404);
+        if (!r) bad('搵唔到訂單，或訂單已作廢／仍待店員確認', 404);
         return json({ done });
       }
       if (id && seg[2] === 'pay' && method === 'POST') {
@@ -458,13 +488,13 @@ export async function onRequest(ctx) {
         if (!row) bad('搵唔到訂單',404);
         const order = JSON.parse(row.data);
         if (order.source !== 'QR' || order.pay !== '待付款') bad('呢張單唔需要收款');
-        if (order.pending) bad('請先確認呢張 QR 訂單，再收款', 409);
+        if (!canDo('pay', order)) bad(order.void ? '呢張單已經作廢，唔可以收款' : '請先確認呢張 QR 訂單，再收款', 409);
         let cash = null;
         if (body.pay === '現金' && body.cash != null && body.cash !== '') {
           cash = Number(body.cash);
           if (!Number.isFinite(cash) || cash < order.total) bad('收款金額不足');
         }
-        const paid = await DB.prepare("UPDATE orders SET data=json_set(data,'$.pay',json(?),'$.cash',json(?),'$.paidBy',?),u=? WHERE id=? AND json_extract(data,'$.pay')='待付款' RETURNING id")
+        const paid = await DB.prepare("UPDATE orders SET data=json_set(data,'$.pay',json(?),'$.cash',json(?),'$.paidBy',?),u=? WHERE id=? AND json_extract(data,'$.pay')='待付款' AND COALESCE(json_extract(data,'$.void'),0)=0 AND COALESCE(json_extract(data,'$.pending'),0)=0 RETURNING id")
           .bind(JSON.stringify(body.pay), cash == null ? 'null' : JSON.stringify(cash), staff.name, now, id).first();
         if (!paid) bad('呢張單已經完成收款，請重新整理訂單',409);
         await audit(DB, staff.name, 'qr_order_paid', `#${order.no} ${body.pay}`);
@@ -628,6 +658,14 @@ export async function onRequest(ctx) {
         const tb = await getKv(DB, 'tables', { list: [] });
         const name = String(body.table || '');
         if (!tb.list.includes(name)) bad('搵唔到枱號', 404);
+        const pend = (await DB.prepare("SELECT id,data FROM orders WHERE day>=? AND json_extract(data,'$.table')=? AND json_extract(data,'$.pending')=1 AND COALESCE(json_extract(data,'$.void'),0)=0")
+          .bind(hkDay(now - DAY), name).all()).results;
+        if (pend.length && !body.rejectPending) return json({ error: `枱${name} 仍有 ${pend.length} 張待確認嘅 QR 訂單`, pendingCount: pend.length }, 409);
+        for (const row of pend) {
+          const patch = { pending: false, void: true, vt: now, vr: '收枱時自動拒絕', vs: true, voidBy: staff.name, approvedBy: staff.name };
+          await DB.prepare("UPDATE orders SET data=json_patch(data,?),u=? WHERE id=? AND json_extract(data,'$.pending')=1").bind(JSON.stringify(patch), now, row.id).run();
+        }
+        if (pend.length) await audit(DB, staff.name, 'qr_order_reject', `枱${name} 收枱時自動拒絕 ${pend.length} 張待確認訂單`);
         const tst = await getKv(DB, 'table_state', {});
         tst[name] = { clearedAt: now }; // also closes QR ordering for this table
         await putKv(DB, 'table_state', tst, staff.name, now);
